@@ -7,16 +7,27 @@
 <!-- markdownlint-restore -->
 
 # 雀魂工具箱
-自用雀魂小工具箱
 
-集成了一些自己需要的小功能
+<div>
+    <img alt="Static Badge" src="https://img.shields.io/badge/Python-12-blue?logo=Python">
+    <img alt="Static Badge" src="https://img.shields.io/badge/Platform-Windows-purple">
+    <img alt="Static Badge" src="https://img.shields.io/badge/License-MIT-orange">
+</div>
+<br>
+
+🀀🀁🀂🀃&nbsp;&nbsp;&nbsp;&nbsp;-自用雀魂小工具箱-&nbsp;&nbsp;&nbsp;&nbsp;🀀🀁🀂🀃
+
+🀀🀁🀂🀃&nbsp;&nbsp;&nbsp;&nbsp;-集成了一些自己需要的小功能-&nbsp;&nbsp;&nbsp;&nbsp;🀀🀁🀂🀃
 
 </div>
 
-## 主要功能
+## 主要功能 
 
-## 辅助功能
+## 辅助功能 
 
-## 致谢
-
-## 声明
+## 致谢 
+- 图像识别参考： 
+- 模板匹配参考： 
+- 生图工具：[ChatGPT](https://chatgpt.com/) 
+- 代码辅助：[DeepSeek](https://www.deepseek.com/) 
+## 声明 
