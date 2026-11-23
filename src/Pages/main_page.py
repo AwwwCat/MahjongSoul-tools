@@ -1,0 +1,288 @@
+from PySide6.QtCore import (
+    QAbstractAnimation, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF, QPropertyAnimation,
+    QRectF, QSequentialAnimationGroup, QSize, Qt,
+)
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import QButtonGroup, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget
+
+from .function_page import FunctionPage
+from .home_page import HomePage
+from .more_page import MorePage
+from .setting_page import SettingPage
+from .widgets import ART_DIR, PROJECT_ROOT, THEME, VERSION, button, frame, icon, label, layout_for, sakura, waves
+
+
+class TitleBar(QWidget):
+    def __init__(self, window, logo):
+        super().__init__(window)
+        self._drag_offset = None
+        self.setFixedHeight(55)
+        row = layout_for(self, QHBoxLayout, (1, 0, 1, 0), 9)
+        logo_label = label("")
+        logo_label.setPixmap(logo.pixmap(QSize(40, 40), 2))
+        row.addWidget(logo_label)
+        row.addWidget(label("雀魂小工具箱", "titlebar"))
+        row.addWidget(label(f"v{VERSION}", "version"))
+        row.addStretch()
+        for item in (row.itemAt(i).widget() for i in range(3)):
+            item.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        for name, caption, action in (
+            ("minimize", "最小化", window.showMinimized),
+            ("close", "关闭", window.close),
+        ):
+            control = button("", name, "close" if name == "close" else "window", "#fff2f5")
+            control.setFixedSize(42, 34)
+            control.setToolTip(caption)
+            control.setAccessibleName(caption)
+            control.clicked.connect(action)
+            row.addWidget(control)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            window = self.window()
+            handle = window.windowHandle()
+            if handle is None or not handle.startSystemMove():
+                self._drag_offset = event.globalPosition().toPoint() - window.pos()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.window().move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = None
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+def animate(target, property_name, start, end, duration, curve):
+    animation = QPropertyAnimation(target, property_name)
+    animation.setDuration(duration)
+    animation.setStartValue(start)
+    animation.setEndValue(end)
+    animation.setEasingCurve(curve)
+    return animation
+
+
+class PageHost(QWidget):
+    """Run a short exit followed by a slower, staggered entrance, as in PCL."""
+
+    def __init__(self, pages):
+        super().__init__()
+        self._pages = pages
+        self._current = 0
+        self._requested = 0
+        self._animation = None
+        self._focus_target = None
+        for index, page in enumerate(pages):
+            page.setParent(self)
+            page.setVisible(index == 0)
+
+    def resizeEvent(self, event):
+        for page in self._pages:
+            page.resize(event.size())
+        super().resizeEvent(event)
+
+    def show_page(self, index, animated, focus_target=None):
+        self._requested = index
+        if focus_target is not None:
+            self._focus_target = focus_target
+        if not animated:
+            if self._animation:
+                self._animation.stop()
+                self._clear_animation()
+            self._show_requested()
+            self._focus_page()
+        elif self._animation is None:
+            if self._current == index:
+                self._focus_page()
+            else:
+                self._exit()
+
+    def _slide(self, page, start, end, duration, curve):
+        effect = QGraphicsOpacityEffect(page)
+        effect.setOpacity(1 if start.isNull() else 0)
+        page.setGraphicsEffect(effect)
+        page.move(start)
+        group = QParallelAnimationGroup()
+        group.addAnimation(animate(page, b"pos", start, end, duration, curve))
+        visible = start.isNull()
+        group.addAnimation(animate(effect, b"opacity", float(visible), float(not visible),
+                                   duration if visible else 155, curve))
+        return group
+
+    def _play(self, animation, finished):
+        self._animation = animation
+        animation.setParent(self)
+        animation.finished.connect(finished)
+        animation.start(QAbstractAnimation.DeletionPolicy.KeepWhenStopped)
+
+    def _exit(self):
+        page = self._pages[self._current]
+        direction = 1 if self._requested > self._current else -1
+        page.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        animation = self._slide(page, QPoint(), QPoint(-14 * direction, 0), 105, QEasingCurve.Type.InCubic)
+        self._play(animation, self._enter)
+
+    def _enter(self):
+        previous = self._current
+        self._pages[previous].hide()
+        self._clear_animation()
+        page = self._show_requested()
+        direction = 1 if self._current >= previous else -1
+        page.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        animation = self._slide(page, QPoint(27 * direction, 0), QPoint(), 290, QEasingCurve.Type.OutCubic)
+        slots = [slot for slot in getattr(page, "reveal_slots", ()) if slot.isVisibleTo(page)]
+        for position, slot in enumerate(slots):
+            slot.offset = 12
+            reveal = QSequentialAnimationGroup()
+            reveal.addPause(position * 22)
+            reveal.addAnimation(animate(slot, b"offset", 12, 0, 220, QEasingCurve.Type.OutCubic))
+            animation.addAnimation(reveal)
+        self._play(animation, self._finish)
+
+    def _show_requested(self):
+        self._pages[self._current].hide()
+        self._current = self._requested
+        page = self._pages[self._current]
+        page.setGeometry(self.rect())
+        page.show()
+        return page
+
+    def _clear_animation(self):
+        self._animation.deleteLater()
+        self._animation = None
+        page = self._pages[self._current]
+        page.setGraphicsEffect(None)
+        page.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        page.move(0, 0)
+        for animated_page in self._pages:
+            for slot in getattr(animated_page, "reveal_slots", ()):
+                slot.offset = 0
+
+    def _finish(self):
+        self._clear_animation()
+        if self._current != self._requested:
+            self._exit()
+        else:
+            self._focus_page()
+
+    def _focus_page(self):
+        if self._focus_target is not None:
+            self._focus_target.setFocus(Qt.FocusReason.OtherFocusReason)
+            self._focus_target = None
+
+
+class MainWindow(QWidget):
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.setWindowTitle("雀魂小工具箱")
+        self.setStyleSheet(THEME)
+        self.setMinimumSize(1050, 690)
+        self.resize(1200, 760)
+        self._background = QPixmap(str(ART_DIR / "background.png"))
+        icon_path = ART_DIR / "app-icon.png"
+        if not icon_path.is_file():
+            icon_path = PROJECT_ROOT / "docs" / "pictures" / "logo.png"
+        logo = QIcon(str(icon_path)) if icon_path.is_file() else icon("sakura", "#f59fb7", 40)
+        self.setWindowIcon(logo)
+
+        outer = layout_for(self, QVBoxLayout, (19, 5, 19, 19), 10)
+        self._titlebar = TitleBar(self, logo)
+        outer.addWidget(self._titlebar)
+
+        navigation = frame("nav")
+        navigation.setMaximumWidth(760)
+        navigation.setFixedHeight(52)
+        tabs = layout_for(navigation, QHBoxLayout, (4, 4, 4, 4), 5)
+        self._navigation = QButtonGroup(self)
+        for index, (title, name) in enumerate(
+            (("主页", "home"), ("功能", "grid"), ("设置", "settings"), ("更多", "more"))
+        ):
+            tab = button(title, role="nav")
+            tab.setCheckable(True)
+            tab.setFixedHeight(42)
+            self._navigation.addButton(tab, index)
+            tabs.addWidget(tab, 1)
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
+            shortcut.activated.connect(lambda page=index: self._navigate(page))
+        self._navigation.button(0).setChecked(True)
+        self._refresh_navigation()
+        self._navigation.idClicked.connect(self._navigate)
+        outer.addWidget(navigation, 0, Qt.AlignmentFlag.AlignRight)
+
+        self._home = HomePage()
+        self._functions = FunctionPage()
+        self._settings = SettingPage()
+        self._host = PageHost((self._home, self._functions, self._settings, MorePage()))
+        outer.addWidget(self._host, 1)
+        self._home.feature_requested.connect(self._open_feature)
+        self._settings.preferences_saved.connect(self._apply_preferences)
+        self._apply_preferences(*self._settings.appearance_preferences())
+
+    def _refresh_navigation(self):
+        for index, name in enumerate(("home", "grid", "settings", "more")):
+            tab = self._navigation.button(index)
+            tab.setIcon(icon(name, "#ac2349" if tab.isChecked() else "#ffedf1"))
+            tab.setIconSize(QSize(22, 22))
+
+    def _navigate(self, index, focus_target=None):
+        self._navigation.button(index).setChecked(True)
+        self._refresh_navigation()
+        self._host.show_page(index, self._animations_enabled, focus_target)
+
+    def _open_feature(self, key):
+        self._navigate(1, self._functions.select_feature(key))
+
+    def _apply_preferences(self, animations, home_artwork):
+        self._animations_enabled = animations
+        self._home.artwork.setVisible(home_artwork)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        rect = QRectF(self.rect())
+        backdrop = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        backdrop.setColorAt(0, QColor("#f8c8d0"))
+        backdrop.setColorAt(.49, QColor("#fff1eb"))
+        backdrop.setColorAt(1, QColor("#efb2c1"))
+        painter.fillRect(rect, backdrop)
+        if not self._background.isNull():
+            painter.drawPixmap(rect, self._background, QRectF(self._background.rect()))
+        self._paint_header(painter, rect.width())
+
+    def _paint_header(self, painter, width):
+        if self._background.isNull():
+            bottom = self.height()
+            waves(painter, width, bottom + 20, "#eba9ba", 61)
+            for x, y, radius in ((21, bottom - 26, 19), (73, bottom - 61, 10),
+                                 (width - 24, bottom - 24, 19), (width - 59, bottom - 53, 11)):
+                sakura(painter, x, y, radius, "#ee9ab0", "#fff1ec")
+        wash = QLinearGradient(QPointF(0, 0), QPointF(0, 154))
+        wash.setColorAt(0, QColor(107, 43, 66, 255))
+        wash.setColorAt(.77, QColor(139, 65, 87, 247))
+        wash.setColorAt(1, QColor(196, 122, 144, 0))
+        painter.fillRect(QRectF(0, 0, width + 2, 154), wash)
+        if self._background.isNull():
+            painter.setPen(QPen(QColor(255, 219, 225, 34), 1.2))
+            for x in range(0, 390, 42):
+                painter.drawLine(x, 61, x, 120)
+            for y in (62, 88, 114):
+                painter.drawLine(0, y, 375, y)
+        sakura(painter, 28, 92, 17, "#f3a3b4", "#fff0eb")
+        sakura(painter, 67, 111, 8, "#efb1bd", "#fff0eb")
+        sakura(painter, width - 218, 28, 18, "#f3a3b4", "#fff0eb")
+        sakura(painter, width - 249, 40, 7, "#e48da5", "#fff0eb")
