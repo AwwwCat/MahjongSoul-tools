@@ -224,3 +224,9 @@ __marimo__/
 
 # VS Code 本地编辑器配置
 .vscode/
+
+# 参考
+simple/
+
+# 本地视觉识别记录
+/logs/
