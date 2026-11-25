@@ -4,8 +4,10 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .window_picker import is_window_open, visible_windows
-from .widgets import Artwork, RevealSlot, VERSION, button, frame, heading, icon_label, label, layout_for
+from .window_picker import (
+    configured_window_title, find_window, is_window_open, save_window_title, visible_windows,
+)
+from .widgets import RevealSlot, VERSION, button, frame, heading, icon_label, label, layout_for
 
 
 FEATURES = (
@@ -23,14 +25,16 @@ class HomePage(QWidget):
         super().__init__()
         self.reveal_slots = []
         self._selected_window = None
+        self._window_title = configured_window_title()
         self._window_timer = QTimer(self)
         self._window_timer.timeout.connect(self._update_window_status)
-        self._window_timer.start(1000)
+        self._window_timer.start(3000)
         layout = layout_for(self, QHBoxLayout, spacing=14)
-        self.artwork = Artwork("ichihime.gif", "一姬立绘占位", "ichihime.png")
-        self.artwork.setMinimumWidth(295)
-        self.artwork.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
-        layout.addWidget(self.artwork, 4)
+
+        artwork_space = QWidget()
+        artwork_space.setMinimumWidth(295)
+        artwork_space.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        layout.addWidget(artwork_space, 4)
 
         right = QWidget()
         column = layout_for(right, QVBoxLayout, spacing=12)
@@ -75,8 +79,11 @@ class HomePage(QWidget):
         column.addWidget(panel, 1)
         column.addWidget(self._status_bar())
         layout.addWidget(right, 7)
+        QTimer.singleShot(0, self._update_window_status)
 
     def _status_bar(self):
+        container = QWidget()
+        layout = layout_for(container, QHBoxLayout, (125, 0, 0, 0))
         panel = frame("card")
         panel.setFixedHeight(57)
         row = layout_for(panel, QHBoxLayout, (15, 0, 15, 0), 11)
@@ -92,7 +99,8 @@ class HomePage(QWidget):
         row.addWidget(self._window_button)
         row.addWidget(icon_label("sakura", "#eb7694", 26))
         self._set_window_status(False)
-        return panel
+        layout.addWidget(panel, 1)
+        return container
 
     def _choose_window(self):
         try:
@@ -132,17 +140,38 @@ class HomePage(QWidget):
             return
 
         handle, title = windows_list.currentItem().data(Qt.ItemDataRole.UserRole)
+        try:
+            save_window_title(title)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "无法保存窗口设置", str(error))
+            return
+
+        self._window_title = title
         self._selected_window = (handle, title)
         self._window_button.setText("重新选择")
         self._window_button.setToolTip(title)
         self._update_window_status()
 
     def _update_window_status(self):
-        available = (
-            self._selected_window is not None
-            and is_window_open(*self._selected_window)
-        )
-        self._set_window_status(available)
+        try:
+            excluded_handles = {int(self.window().winId())}
+            if self._selected_window is not None and is_window_open(*self._selected_window):
+                self._set_window_status(True)
+                return
+
+            self._selected_window = find_window(self._window_title, excluded_handles)
+        except OSError:
+            self._selected_window = None
+
+        if self._selected_window is None:
+            self._window_button.setText("选择窗口")
+            self._window_button.setToolTip("")
+            self._set_window_status(False)
+            return
+
+        self._window_button.setText("重新选择")
+        self._window_button.setToolTip(self._selected_window[1])
+        self._set_window_status(True)
 
     def _set_window_status(self, available):
         status = "雀魂运行中" if available else "雀魂未运行"

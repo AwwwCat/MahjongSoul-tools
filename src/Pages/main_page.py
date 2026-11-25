@@ -1,6 +1,6 @@
 from PySide6.QtCore import (
     QAbstractAnimation, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF, QPropertyAnimation,
-    QRectF, QSequentialAnimationGroup, QSize, Qt,
+    QRectF, QSequentialAnimationGroup, QSize, Qt, Signal,
 )
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import QButtonGroup, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget
@@ -9,7 +9,7 @@ from .function_page import FunctionPage
 from .home_page import HomePage
 from .more_page import MorePage
 from .setting_page import SettingPage
-from .widgets import ART_DIR, PROJECT_ROOT, THEME, VERSION, button, frame, icon, label, layout_for, sakura, waves
+from .widgets import ART_DIR, PROJECT_ROOT, THEME, VERSION, Artwork, button, frame, icon, label, layout_for, sakura, waves
 
 
 class TitleBar(QWidget):
@@ -78,6 +78,8 @@ def animate(target, property_name, start, end, duration, curve):
 
 class PageHost(QWidget):
     """Run a short exit followed by a slower, staggered entrance, as in PCL."""
+
+    page_changed = Signal()
 
     def __init__(self, pages):
         super().__init__()
@@ -159,6 +161,7 @@ class PageHost(QWidget):
         page = self._pages[self._current]
         page.setGeometry(self.rect())
         page.show()
+        self.page_changed.emit()
         return page
 
     def _clear_animation(self):
@@ -191,8 +194,6 @@ class MainWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setWindowTitle("雀魂小工具箱")
         self.setStyleSheet(THEME)
-        self.setMinimumSize(1050, 690)
-        self.resize(1200, 760)
         self._background = QPixmap(str(ART_DIR / "background.png"))
         icon_path = ART_DIR / "app-icon.png"
         if not icon_path.is_file():
@@ -229,9 +230,25 @@ class MainWindow(QWidget):
         self._settings = SettingPage()
         self._host = PageHost((self._home, self._functions, self._settings, MorePage()))
         outer.addWidget(self._host, 1)
+
+        self._home_artwork = Artwork(
+            "ichihime.gif", None, "ichihime.png",
+            zoom=1.55, align_top=True, align_left=True, fit_width_ratio=0.44,
+            offset_x=-160, offset_y=140,
+        )
+        self._home_artwork.setParent(self)
+        self._home_artwork.setAccessibleName("一姬立绘")
+        self._home_artwork.raise_()
+        self._host.page_changed.connect(self._update_home_artwork)
         self._home.feature_requested.connect(self._open_feature)
         self._settings.preferences_saved.connect(self._apply_preferences)
         self._apply_preferences(*self._settings.appearance_preferences())
+        self.setMinimumSize(1050, 690)
+        self.resize(1200, 760)
+
+    def resizeEvent(self, event):
+        self._home_artwork.setGeometry(self.rect())
+        super().resizeEvent(event)
 
     def _refresh_navigation(self):
         for index, name in enumerate(("home", "grid", "settings", "more")):
@@ -249,7 +266,11 @@ class MainWindow(QWidget):
 
     def _apply_preferences(self, animations, home_artwork):
         self._animations_enabled = animations
-        self._home.artwork.setVisible(home_artwork)
+        self._home_artwork_enabled = home_artwork
+        self._update_home_artwork()
+
+    def _update_home_artwork(self):
+        self._home_artwork.setVisible(self._home_artwork_enabled and not self._home.isHidden())
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -272,8 +293,8 @@ class MainWindow(QWidget):
                                  (width - 24, bottom - 24, 19), (width - 59, bottom - 53, 11)):
                 sakura(painter, x, y, radius, "#ee9ab0", "#fff1ec")
         wash = QLinearGradient(QPointF(0, 0), QPointF(0, 154))
-        wash.setColorAt(0, QColor(107, 43, 66, 255))
-        wash.setColorAt(.77, QColor(139, 65, 87, 247))
+        wash.setColorAt(0, QColor(107, 43, 66, 155))
+        wash.setColorAt(.77, QColor(139, 65, 87, 112))
         wash.setColorAt(1, QColor(196, 122, 144, 0))
         painter.fillRect(QRectF(0, 0, width + 2, 154), wash)
         if self._background.isNull():

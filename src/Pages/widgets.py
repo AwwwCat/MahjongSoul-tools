@@ -402,12 +402,30 @@ class RevealSlot(QWidget):
 class Artwork(QWidget):
     """Load optional replacement art from resources/ui, with a painted fallback."""
 
-    def __init__(self, filename, placeholder, *alternatives):
+    def __init__(
+        self,
+        filename,
+        placeholder,
+        *alternatives,
+        zoom=1.0,
+        align_top=False,
+        align_left=False,
+        fit_width_ratio=None,
+        offset_x=0,
+        offset_y=0,
+    ):
         super().__init__()
         self._label = placeholder
         self._image = QPixmap()
         self._movie = None
-        self.setAccessibleName(placeholder)
+        self._zoom = zoom
+        self._align_top = align_top
+        self._align_left = align_left
+        self._fit_width_ratio = fit_width_ratio
+        self._offset_x = offset_x
+        self._offset_y = offset_y
+        if placeholder is not None:
+            self.setAccessibleName(placeholder)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         for filename in (filename, *alternatives):
             path = ART_DIR / filename
@@ -440,14 +458,30 @@ class Artwork(QWidget):
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
         art = self._movie.currentPixmap() if self._movie else self._image
-        rect = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        rect = QRectF(self.rect())
         if not art.isNull():
-            size = art.deviceIndependentSize().scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatio)
+            fit_size = rect.size()
+            if self._fit_width_ratio is not None:
+                fit_size.setWidth(round(rect.width() * self._fit_width_ratio))
+            size = art.deviceIndependentSize().scaled(fit_size, Qt.AspectRatioMode.KeepAspectRatio)
+            size *= self._zoom
             target = QRectF(QPointF(), size)
-            target.moveCenter(rect.center())
+            if self._align_top:
+                target.moveTop(rect.top())
+                if not self._align_left:
+                    target.moveCenter(QPointF(rect.center().x(), target.center().y()))
+            elif self._align_left:
+                target.moveLeft(rect.left())
+            else:
+                target.moveCenter(rect.center())
+            target.translate(self._offset_x, self._offset_y)
             painter.drawPixmap(target, art, QRectF(art.rect()))
             return
 
+        if self._label is None:
+            return
+
+        rect.adjust(1, 1, -1, -1)
         outline = QPainterPath()
         outline.addRoundedRect(rect, 24, 24)
         painter.setClipPath(outline)

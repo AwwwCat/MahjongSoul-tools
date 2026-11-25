@@ -1,6 +1,49 @@
 import ctypes
+import json
 import sys
 from ctypes import wintypes
+from pathlib import Path
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+CONFIG_PATH = PROJECT_ROOT / "config.json"
+DEFAULT_WINDOW_TITLE = "雀魂麻將 "
+
+
+def configured_window_title():
+    try:
+        with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+    except (OSError, json.JSONDecodeError):
+        return DEFAULT_WINDOW_TITLE
+
+    window = config.get("window", {}) if isinstance(config, dict) else {}
+    title = window.get("title") if isinstance(window, dict) else None
+    return title if isinstance(title, str) and title else DEFAULT_WINDOW_TITLE
+
+
+def save_window_title(title):
+    try:
+        with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+    except FileNotFoundError:
+        config = {}
+    except (OSError, json.JSONDecodeError) as error:
+        raise OSError(f"无法读取配置文件 {CONFIG_PATH}: {error}") from error
+
+    if not isinstance(config, dict):
+        raise ValueError("config.json 顶层必须是对象。")
+    window = config.setdefault("window", {})
+    if not isinstance(window, dict):
+        raise ValueError("config.json 的 window 必须是对象。")
+    window["title"] = title
+
+    try:
+        with CONFIG_PATH.open("w", encoding="utf-8", newline="\n") as config_file:
+            json.dump(config, config_file, ensure_ascii=False, indent=2)
+            config_file.write("\n")
+    except OSError as error:
+        raise OSError(f"无法写入配置文件 {CONFIG_PATH}: {error}") from error
 
 
 def _user32():
@@ -39,7 +82,7 @@ def visible_windows(excluded_handles=()):
         if native_handle not in excluded and user32.IsWindowVisible(native_handle):
             title = _window_title(user32, native_handle)
             if title.strip():
-                found.append((native_handle, title.strip()))
+                found.append((native_handle, title))
         return True
 
     callback = callback_type(collect)
@@ -57,5 +100,18 @@ def is_window_open(handle, title):
     return (
         user32.IsWindow(handle)
         and user32.IsWindowVisible(handle)
-        and _window_title(user32, handle).strip() == title
+        and _window_title(user32, handle) == title
+    )
+
+
+def find_window(title_fragment, excluded_handles=()):
+    if not title_fragment:
+        return None
+    return next(
+        (
+            (handle, title)
+            for handle, title in visible_windows(excluded_handles)
+            if title_fragment in title
+        ),
+        None,
     )
