@@ -26,8 +26,9 @@
 ## 辅助功能 
 
 ## 致谢 
-- 图像识别参考： 
-- 模板匹配参考： 
-- 生图工具：[ChatGPT](https://chatgpt.com/) 
-- 代码辅助：[DeepSeek](https://www.deepseek.com/) 
+- [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights)：框架设计、模板匹配参考 
+- [MahjongSoul Vision Advisor](https://github.com/guangjiaohuoqiubumingzhong/MahjongSoul-Vision-Advisor)：模板匹配定位参考 
+- [mahjong](https://github.com/MahjongRepository/mahjong)：日麻的和牌判定参考 
+- [ChatGPT](https://chatgpt.com/)：生图工具，代码辅助 
+- [DeepSeek](https://www.deepseek.com/)：代码辅助 
 ## 声明 
