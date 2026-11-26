@@ -5,6 +5,16 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import QButtonGroup, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget
 
+if __package__ == "Pages":
+    from Modules.analysis import AnalysisEngine
+    from Modules.capture import CapturePipeline, capture_interval_ms
+    from Modules.control import ControlAdapter
+    from Modules.vision import MahjongVision
+else:
+    from ..Modules.analysis import AnalysisEngine
+    from ..Modules.capture import CapturePipeline, capture_interval_ms
+    from ..Modules.control import ControlAdapter
+    from ..Modules.vision import MahjongVision
 from .function_page import FunctionPage
 from .home_page import HomePage
 from .more_page import MorePage
@@ -226,6 +236,8 @@ class MainWindow(QWidget):
         outer.addWidget(navigation, 0, Qt.AlignmentFlag.AlignRight)
 
         self._home = HomePage()
+        self._capture_pipeline = None
+        self._capture_target = None
         self._functions = FunctionPage()
         self._settings = SettingPage()
         self._host = PageHost((self._home, self._functions, self._settings, MorePage()))
@@ -241,6 +253,8 @@ class MainWindow(QWidget):
         self._home_artwork.raise_()
         self._host.page_changed.connect(self._update_home_artwork)
         self._home.feature_requested.connect(self._open_feature)
+        self._home.window_target_changed.connect(self._set_capture_target)
+        self._home.capture_requested.connect(self._toggle_capture_pipeline)
         self._settings.preferences_saved.connect(self._apply_preferences)
         self._apply_preferences(*self._settings.appearance_preferences())
         self.setMinimumSize(1050, 690)
@@ -264,6 +278,63 @@ class MainWindow(QWidget):
     def _open_feature(self, key):
         self._navigate(1, self._functions.select_feature(key))
 
+    def _set_capture_target(self, target):
+        if target == self._capture_target:
+            return
+
+        if self._capture_pipeline is not None:
+            self._capture_pipeline.stop()
+            self._capture_pipeline.wait()
+            self._capture_pipeline = None
+        self._home.set_capture_running(False)
+        self._capture_target = target
+
+    def _toggle_capture_pipeline(self, enabled):
+        if not enabled:
+            if self._capture_pipeline is not None:
+                self._capture_pipeline.stop()
+                self._capture_pipeline.wait()
+                self._capture_pipeline = None
+            self._home.set_capture_running(False)
+            return
+
+        if self._capture_target is None:
+            self._home.set_capture_running(False)
+            return
+        if self._capture_pipeline is not None:
+            return
+
+        pipeline = CapturePipeline(
+            self._capture_target[0],
+            interval_ms=capture_interval_ms(),
+            vision_factory=MahjongVision,
+            analysis=AnalysisEngine(),
+            control=ControlAdapter(),
+        )
+        self._capture_pipeline = pipeline
+        pipeline.frame_processed.connect(self._on_capture_frame)
+        pipeline.stage_error.connect(self._on_capture_error)
+        pipeline.finished.connect(self._on_capture_finished)
+        pipeline.start()
+        self._home.set_capture_running(True)
+
+    def _on_capture_frame(self, update):
+        self._last_capture_update = update
+        self._home._status_label.setToolTip(
+            f"截图 {update.capture_ms:.1f} ms，视觉识别 {update.vision_ms:.1f} ms"
+        )
+
+    def _on_capture_error(self, message):
+        self._home._status_label.setToolTip(f"截图或处理失败：{message}")
+        if self._capture_pipeline is not None and not self._capture_pipeline.isRunning():
+            self._capture_pipeline = None
+            self._home.set_capture_running(False)
+
+    def _on_capture_finished(self):
+        if self.sender() is self._capture_pipeline:
+            self._capture_pipeline = None
+            self._home.set_capture_running(False)
+
     def _apply_preferences(self, animations, home_artwork):
         self._animations_enabled = animations
         self._home_artwork_enabled = home_artwork
@@ -271,6 +342,14 @@ class MainWindow(QWidget):
 
     def _update_home_artwork(self):
         self._home_artwork.setVisible(self._home_artwork_enabled and not self._home.isHidden())
+
+    def closeEvent(self, event):
+        if self._capture_pipeline is not None:
+            self._capture_pipeline.stop()
+            self._capture_pipeline.wait()
+            self._capture_pipeline = None
+            self._home.set_capture_running(False)
+        super().closeEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)

@@ -27,7 +27,7 @@ QLabel[role="statusValue"] { font-weight: 700; }
 QLabel[role="titlebar"] { color: #fff5f6; font-size: 20px; font-weight: 700; }
 QLabel[role="version"] { color: #f6d4dd; font-size: 13px; }
 QFrame[role="panel"] {
-    background: rgba(255, 244, 245, 225);
+    background: rgba(255, 244, 245, 90);
     border: 1px solid #fff7f7; border-radius: 24px;
 }
 QFrame[role="card"] {
@@ -119,9 +119,51 @@ def label(text, role=""):
 
 
 def frame(role):
-    widget = QFrame()
+    widget = PanelFrame() if role == "panel" else QFrame()
     widget.setProperty("role", role)
     return widget
+
+
+class PanelFrame(QFrame):
+    def __init__(self):
+        super().__init__()
+        self._background = QPixmap(str(ART_DIR / "panel-background.png"))
+        self._scaled_background = QPixmap()
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    def resizeEvent(self, event):
+        if not self._background.isNull():
+            self._scaled_background = self._background.scaled(
+                event.size(),
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        super().resizeEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._scaled_background.isNull():
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        inset = 1.0
+        rect = QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 23, 23)
+        painter.setClipPath(path)
+        source = QRectF(0, 0, rect.width(), rect.height())
+        source.moveCenter(QPointF(
+            self._scaled_background.width() / 2,
+            self._scaled_background.height() / 2,
+        ))
+        painter.setOpacity(0.82)
+        painter.drawPixmap(rect, self._scaled_background, source)
+        painter.setOpacity(1.0)
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor("#fff7f7"), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
 
 
 def layout_for(widget, layout_type, margins=(0, 0, 0, 0), spacing=0):

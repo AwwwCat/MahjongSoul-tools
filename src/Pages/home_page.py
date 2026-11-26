@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from .window_picker import (
     configured_window_title, find_window, is_window_open, save_window_title, visible_windows,
 )
-from .widgets import RevealSlot, VERSION, button, frame, heading, icon_label, label, layout_for
+from .widgets import RevealSlot, button, frame, heading, icon_label, label, layout_for
 
 
 FEATURES = (
@@ -20,11 +20,16 @@ FEATURES = (
 
 class HomePage(QWidget):
     feature_requested = Signal(str)
+    window_target_changed = Signal(object)
+    capture_requested = Signal(bool)
 
     def __init__(self):
         super().__init__()
         self.reveal_slots = []
         self._selected_window = None
+        self._published_window_target = None
+        self._capture_running = False
+        self._has_window_target = False
         self._window_title = configured_window_title()
         self._window_timer = QTimer(self)
         self._window_timer.timeout.connect(self._update_window_status)
@@ -92,11 +97,15 @@ class HomePage(QWidget):
         row.addWidget(self._status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         self._status_label = label("雀魂未运行", "statusValue")
         row.addWidget(self._status_label)
-        row.addWidget(label(f"v{VERSION}", "muted"))
         row.addStretch()
         self._window_button = button("选择窗口", "grid")
         self._window_button.clicked.connect(self._choose_window)
         row.addWidget(self._window_button)
+        self._capture_button = button("启动工具", "spark", "primary", "#ffffff")
+        self._capture_button.setEnabled(False)
+        self._capture_button.setToolTip("检测到雀魂窗口后可启动")
+        self._capture_button.clicked.connect(self._toggle_capture)
+        row.addWidget(self._capture_button)
         row.addWidget(icon_label("sakura", "#eb7694", 26))
         self._set_window_status(False)
         layout.addWidget(panel, 1)
@@ -105,13 +114,17 @@ class HomePage(QWidget):
     def _choose_window(self):
         try:
             excluded_handles = {int(self.window().winId())}
-            windows = visible_windows(excluded_handles)
+            windows = [
+                (handle, title)
+                for handle, title in visible_windows(excluded_handles)
+                if self._window_title.casefold() in title.casefold()
+            ]
         except OSError as error:
             QMessageBox.warning(self, "无法选择窗口", str(error))
             return
 
         if not windows:
-            QMessageBox.information(self, "选择窗口", "当前没有可选择的桌面窗口。")
+            QMessageBox.information(self, "选择窗口", "当前没有检测到雀魂窗口。")
             return
 
         dialog = QDialog(self)
@@ -156,10 +169,9 @@ class HomePage(QWidget):
         try:
             excluded_handles = {int(self.window().winId())}
             if self._selected_window is not None and is_window_open(*self._selected_window):
-                self._set_window_status(True)
-                return
-
-            self._selected_window = find_window(self._window_title, excluded_handles)
+                self._set_window_status(True, self._selected_window[1])
+            else:
+                self._selected_window = find_window(self._window_title, excluded_handles)
         except OSError:
             self._selected_window = None
 
@@ -167,14 +179,38 @@ class HomePage(QWidget):
             self._window_button.setText("选择窗口")
             self._window_button.setToolTip("")
             self._set_window_status(False)
+        else:
+            self._window_button.setText("重新选择")
+            self._window_button.setToolTip(self._selected_window[1])
+            self._set_window_status(True, self._selected_window[1])
+
+        self._has_window_target = self._selected_window is not None
+        self._capture_button.setEnabled(self._has_window_target)
+        self._capture_button.setText("停止工具" if self._capture_running else "启动工具")
+        self._capture_button.setToolTip(
+            "停止截图和识别" if self._capture_running else "启动截图和识别"
+        )
+
+        if self._selected_window != self._published_window_target:
+            self._published_window_target = self._selected_window
+            self.window_target_changed.emit(self._selected_window)
+
+    def _toggle_capture(self):
+        if not self._has_window_target and not self._capture_running:
             return
+        self.capture_requested.emit(not self._capture_running)
 
-        self._window_button.setText("重新选择")
-        self._window_button.setToolTip(self._selected_window[1])
-        self._set_window_status(True)
+    def set_capture_running(self, running):
+        self._capture_running = bool(running)
+        self._capture_button.setText("停止工具" if running else "启动工具")
+        self._capture_button.setToolTip(
+            "停止截图和识别" if running else "启动截图和识别"
+        )
+        self._capture_button.setEnabled(self._has_window_target)
 
-    def _set_window_status(self, available):
-        status = "雀魂运行中" if available else "雀魂未运行"
+    def _set_window_status(self, available, window_title=None):
+        status = f"雀魂已运行（{window_title}）" if available else "雀魂未运行"
         color = "#78a981" if available else "#cb8490"
         self._status_label.setText(status)
+        self._status_label.setToolTip(window_title or "")
         self._status_dot.setStyleSheet(f"background: {color}; border-radius: 5px;")

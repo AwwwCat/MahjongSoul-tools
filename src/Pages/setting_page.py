@@ -4,7 +4,7 @@ from PySide6.QtCore import QSettings, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
-from .widgets import Artwork, LanguageComboBox, Toggle, button, frame, heading, icon_label, label, layout_for, sidebar
+from .widgets import LanguageComboBox, Toggle, button, frame, heading, icon_label, label, layout_for, sidebar
 
 
 SECTIONS = (
@@ -93,10 +93,7 @@ class SettingPage(QWidget):
         rows.addWidget(self._row("语言设置", "界面显示语言", "more", language))
         rows.addWidget(self._config_row())
         rows.addStretch()
-        row.addWidget(form, 2)
-        art = Artwork("settings.png", "设置页插画占位")
-        art.setMinimumSize(200, 250)
-        row.addWidget(art, 1)
+        row.addWidget(form, 1)
         layout.addLayout(row, 1)
         return section
 

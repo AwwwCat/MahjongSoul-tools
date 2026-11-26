@@ -2,6 +2,9 @@
   "window": {
     "title": "雀魂麻將"
   },
+  "capture": {
+    "interval_ms": 200
+  },
   "vision": {
     "match_score_threshold": 0.55,
     "minimum_match_margin": 0.035,
