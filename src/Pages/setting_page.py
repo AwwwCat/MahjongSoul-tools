@@ -4,7 +4,9 @@ from PySide6.QtCore import QSettings, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
-from .widgets import LanguageComboBox, Toggle, button, frame, heading, icon_label, label, layout_for, sidebar
+from .widgets import (
+    Artwork, LanguageComboBox, Toggle, button, frame, heading, icon_label, label, layout_for, sidebar,
+)
 
 
 SECTIONS = (
@@ -38,8 +40,23 @@ class SettingPage(QWidget):
 
         body = QWidget()
         body_layout = layout_for(body, QVBoxLayout, spacing=10)
+        workspace = QWidget()
+        workspace_layout = layout_for(workspace, QHBoxLayout, spacing=8)
         self._forms = QStackedWidget()
-        body_layout.addWidget(self._forms, 1)
+        workspace_layout.addWidget(self._forms, 3)
+        self._artwork_space = QWidget()
+        self._artwork_space.setMinimumWidth(210)
+        workspace_layout.addWidget(self._artwork_space, 2)
+        body_layout.addWidget(workspace, 1)
+        self._artwork = Artwork(
+            "settingspage_ichihime.png",
+            "设置页一姬立绘占位",
+            zoom=1.18,
+        )
+        self._artwork.follow_area(panel, self._artwork_space, offset_y=20)
+        self._artwork.raise_()
+        sections.raise_()
+        body.raise_()
         self._forms.addWidget(self._basic_settings())
         appearance, appearance_layout = self._form("外观设置", "调整切页和主页立绘的显示")
         self._add_toggle(appearance_layout, "animations", "页面切换动画", "切页时使用淡入淡出和水平滑动", "spark")
@@ -80,8 +97,6 @@ class SettingPage(QWidget):
         section = QWidget()
         layout = layout_for(section, QVBoxLayout, spacing=14)
         layout.addWidget(heading("基础设置", "配置工具箱的启动和界面偏好"))
-        row = QHBoxLayout()
-        row.setSpacing(14)
         form = QWidget()
         rows = layout_for(form, QVBoxLayout, spacing=6)
         self._add_toggle(rows, "start_with_system", "开机启动", "预留系统启动偏好", "spark")
@@ -93,8 +108,7 @@ class SettingPage(QWidget):
         rows.addWidget(self._row("语言设置", "界面显示语言", "more", language))
         rows.addWidget(self._config_row())
         rows.addStretch()
-        row.addWidget(form, 1)
-        layout.addLayout(row, 1)
+        layout.addWidget(form, 1)
         return section
 
     def _form(self, title, subtitle):

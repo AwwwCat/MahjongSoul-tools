@@ -19,7 +19,7 @@ from .function_page import FunctionPage
 from .home_page import HomePage
 from .more_page import MorePage
 from .setting_page import SettingPage
-from .widgets import ART_DIR, PROJECT_ROOT, THEME, VERSION, Artwork, button, frame, icon, label, layout_for, sakura, waves
+from .widgets import ART_DIR, PROJECT_ROOT, THEME, VERSION, button, frame, icon, label, layout_for, sakura, waves
 
 
 class TitleBar(QWidget):
@@ -89,7 +89,7 @@ def animate(target, property_name, start, end, duration, curve):
 class PageHost(QWidget):
     """Run a short exit followed by a slower, staggered entrance, as in PCL."""
 
-    page_changed = Signal()
+    page_changed = Signal(int)
 
     def __init__(self, pages):
         super().__init__()
@@ -171,7 +171,7 @@ class PageHost(QWidget):
         page = self._pages[self._current]
         page.setGeometry(self.rect())
         page.show()
-        self.page_changed.emit()
+        self.page_changed.emit(self._current)
         return page
 
     def _clear_animation(self):
@@ -243,25 +243,18 @@ class MainWindow(QWidget):
         self._host = PageHost((self._home, self._functions, self._settings, MorePage()))
         outer.addWidget(self._host, 1)
 
-        self._home_artwork = Artwork(
-            "ichihime.gif", None, "ichihime.png",
-            zoom=1.55, align_top=True, align_left=True, fit_width_ratio=0.44,
-            offset_x=-160, offset_y=140,
-        )
-        self._home_artwork.setParent(self)
-        self._home_artwork.setAccessibleName("一姬立绘")
-        self._home_artwork.raise_()
-        self._host.page_changed.connect(self._update_home_artwork)
+        self.setMinimumSize(1050, 690)
+        self.resize(1200, 760)
+        self._home.attach_artwork_layer(self)
+        self._host.page_changed.connect(self._home.set_page_active)
         self._home.feature_requested.connect(self._open_feature)
         self._home.window_target_changed.connect(self._set_capture_target)
         self._home.capture_requested.connect(self._toggle_capture_pipeline)
         self._settings.preferences_saved.connect(self._apply_preferences)
         self._apply_preferences(*self._settings.appearance_preferences())
-        self.setMinimumSize(1050, 690)
-        self.resize(1200, 760)
 
     def resizeEvent(self, event):
-        self._home_artwork.setGeometry(self.rect())
+        self._home.resize_artwork_layer(event.size())
         super().resizeEvent(event)
 
     def _refresh_navigation(self):
@@ -319,13 +312,10 @@ class MainWindow(QWidget):
         self._home.set_capture_running(True)
 
     def _on_capture_frame(self, update):
-        self._last_capture_update = update
-        self._home._status_label.setToolTip(
-            f"截图 {update.capture_ms:.1f} ms，视觉识别 {update.vision_ms:.1f} ms"
-        )
+        self._home.set_capture_info(update.capture_ms, update.vision_ms)
 
     def _on_capture_error(self, message):
-        self._home._status_label.setToolTip(f"截图或处理失败：{message}")
+        self._home.set_capture_error(message)
         if self._capture_pipeline is not None and not self._capture_pipeline.isRunning():
             self._capture_pipeline = None
             self._home.set_capture_running(False)
@@ -337,11 +327,7 @@ class MainWindow(QWidget):
 
     def _apply_preferences(self, animations, home_artwork):
         self._animations_enabled = animations
-        self._home_artwork_enabled = home_artwork
-        self._update_home_artwork()
-
-    def _update_home_artwork(self):
-        self._home_artwork.setVisible(self._home_artwork_enabled and not self._home.isHidden())
+        self._home.set_artwork_enabled(home_artwork)
 
     def closeEvent(self, event):
         if self._capture_pipeline is not None:

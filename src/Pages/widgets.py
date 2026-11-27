@@ -2,7 +2,7 @@ from math import cos, pi, sin
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEasingCurve, Property, QPoint, QPointF, QRect, QRectF, QSize, Qt, QPropertyAnimation,
+    QEvent, QEasingCurve, Property, QPoint, QPointF, QRect, QRectF, QSize, Qt, QPropertyAnimation,
 )
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QLinearGradient, QMovie, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
@@ -453,6 +453,7 @@ class Artwork(QWidget):
         align_top=False,
         align_left=False,
         fit_width_ratio=None,
+        fit_height_ratio=None,
         offset_x=0,
         offset_y=0,
     ):
@@ -464,8 +465,11 @@ class Artwork(QWidget):
         self._align_top = align_top
         self._align_left = align_left
         self._fit_width_ratio = fit_width_ratio
+        self._fit_height_ratio = fit_height_ratio
         self._offset_x = offset_x
         self._offset_y = offset_y
+        self._tracked_panel = None
+        self._tracked_area = None
         if placeholder is not None:
             self.setAccessibleName(placeholder)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -482,6 +486,43 @@ class Artwork(QWidget):
                     break
             elif self._image.load(str(path)):
                 break
+
+    def follow_area(self, panel, area, offset_x=0, offset_y=0):
+        self._tracked_panel = panel
+        self._tracked_area = area
+        self._tracked_offset = QPointF(offset_x, offset_y)
+        self.setParent(panel)
+        panel.installEventFilter(self)
+        area.installEventFilter(self)
+        self._sync_area()
+
+    def eventFilter(self, watched, event):
+        if watched in (self._tracked_panel, self._tracked_area) and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.Move,
+        ):
+            self._sync_area()
+        return super().eventFilter(watched, event)
+
+    def _sync_area(self):
+        panel = self._tracked_panel
+        area = self._tracked_area
+        if panel is None or area is None:
+            return
+
+        self.setGeometry(panel.rect())
+        origin = area.mapTo(panel, QPoint())
+        self._fit_width_ratio = area.width() / max(1, panel.width())
+        self._fit_height_ratio = area.height() / max(1, panel.height())
+        self._offset_x = float(origin.x())
+        self._offset_y = float(origin.y())
+        if not self._align_left:
+            self._offset_x += (area.width() - panel.width()) / 2
+        if not self._align_top:
+            self._offset_y += (area.height() - panel.height()) / 2
+        self._offset_x += self._tracked_offset.x()
+        self._offset_y += self._tracked_offset.y()
+        self.update()
 
     def showEvent(self, event):
         if self._movie:
@@ -505,6 +546,8 @@ class Artwork(QWidget):
             fit_size = rect.size()
             if self._fit_width_ratio is not None:
                 fit_size.setWidth(round(rect.width() * self._fit_width_ratio))
+            if self._fit_height_ratio is not None:
+                fit_size.setHeight(round(rect.height() * self._fit_height_ratio))
             size = art.deviceIndependentSize().scaled(fit_size, Qt.AspectRatioMode.KeepAspectRatio)
             size *= self._zoom
             target = QRectF(QPointF(), size)

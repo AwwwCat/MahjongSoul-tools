@@ -15,9 +15,9 @@ class MorePage(QWidget):
         panel = frame("panel")
         layout_for(self, QVBoxLayout).addWidget(panel)
         layout = layout_for(panel, QHBoxLayout, (16, 17, 17, 17), 15)
-        artwork = Artwork("more.png", "更多页插画占位")
-        artwork.setMinimumWidth(280)
-        layout.addWidget(artwork, 4)
+        self._artwork_space = QWidget()
+        self._artwork_space.setMinimumWidth(280)
+        layout.addWidget(self._artwork_space, 4)
 
         about = frame("card")
         content = layout_for(about, QVBoxLayout, (24, 24, 24, 20), 18)
@@ -60,6 +60,16 @@ class MorePage(QWidget):
         content.addWidget(links)
         content.addStretch()
         layout.addWidget(about, 6)
+        self._artwork = Artwork(
+            "morepage_ichihime.png",
+            "更多页一姬立绘占位",
+            zoom=1.35,
+            align_top=True,
+            align_left=True,
+        )
+        self._artwork.follow_area(panel, self._artwork_space, offset_x=-70, offset_y=10)
+        self._artwork.raise_()
+        about.raise_()
 
     def _show_help(self):
         QMessageBox.information(self, "使用教程", "点击顶部导航浏览四个页面，也可以用 Ctrl+1 至 Ctrl+4 切换。\n\n"

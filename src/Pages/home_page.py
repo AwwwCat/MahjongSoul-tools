@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from .window_picker import (
     configured_window_title, find_window, is_window_open, save_window_title, visible_windows,
 )
-from .widgets import RevealSlot, button, frame, heading, icon_label, label, layout_for
+from .widgets import Artwork, RevealSlot, button, frame, heading, icon_label, label, layout_for
 
 
 FEATURES = (
@@ -29,7 +29,9 @@ class HomePage(QWidget):
         self._selected_window = None
         self._published_window_target = None
         self._capture_running = False
-        self._has_window_target = False
+        self._artwork_enabled = True
+        self._artwork_page_active = True
+        self._artwork = None
         self._window_title = configured_window_title()
         self._window_timer = QTimer(self)
         self._window_timer.timeout.connect(self._update_window_status)
@@ -85,6 +87,33 @@ class HomePage(QWidget):
         column.addWidget(self._status_bar())
         layout.addWidget(right, 7)
         QTimer.singleShot(0, self._update_window_status)
+
+    def attach_artwork_layer(self, parent):
+        self._artwork = Artwork(
+            "ichihime.gif", None, "homepage_ichihime.png",
+            zoom=1.55, align_top=True, align_left=True, fit_width_ratio=0.44,
+            offset_x=-160, offset_y=140,
+        )
+        self._artwork.setParent(parent)
+        self._artwork.setAccessibleName("一姬立绘")
+        self.resize_artwork_layer(parent.size())
+        self._update_artwork_visibility()
+
+    def resize_artwork_layer(self, size):
+        if self._artwork is not None:
+            self._artwork.setGeometry(0, 0, size.width(), size.height())
+
+    def set_artwork_enabled(self, enabled):
+        self._artwork_enabled = bool(enabled)
+        self._update_artwork_visibility()
+
+    def set_page_active(self, page_index):
+        self._artwork_page_active = page_index == 0
+        self._update_artwork_visibility()
+
+    def _update_artwork_visibility(self):
+        if self._artwork is not None:
+            self._artwork.setVisible(self._artwork_enabled and self._artwork_page_active)
 
     def _status_bar(self):
         container = QWidget()
@@ -161,16 +190,12 @@ class HomePage(QWidget):
 
         self._window_title = title
         self._selected_window = (handle, title)
-        self._window_button.setText("重新选择")
-        self._window_button.setToolTip(title)
         self._update_window_status()
 
     def _update_window_status(self):
         try:
             excluded_handles = {int(self.window().winId())}
-            if self._selected_window is not None and is_window_open(*self._selected_window):
-                self._set_window_status(True, self._selected_window[1])
-            else:
+            if self._selected_window is None or not is_window_open(*self._selected_window):
                 self._selected_window = find_window(self._window_title, excluded_handles)
         except OSError:
             self._selected_window = None
@@ -184,8 +209,7 @@ class HomePage(QWidget):
             self._window_button.setToolTip(self._selected_window[1])
             self._set_window_status(True, self._selected_window[1])
 
-        self._has_window_target = self._selected_window is not None
-        self._capture_button.setEnabled(self._has_window_target)
+        self._capture_button.setEnabled(self._selected_window is not None)
         self._capture_button.setText("停止工具" if self._capture_running else "启动工具")
         self._capture_button.setToolTip(
             "停止截图和识别" if self._capture_running else "启动截图和识别"
@@ -196,7 +220,7 @@ class HomePage(QWidget):
             self.window_target_changed.emit(self._selected_window)
 
     def _toggle_capture(self):
-        if not self._has_window_target and not self._capture_running:
+        if self._selected_window is None and not self._capture_running:
             return
         self.capture_requested.emit(not self._capture_running)
 
@@ -206,7 +230,15 @@ class HomePage(QWidget):
         self._capture_button.setToolTip(
             "停止截图和识别" if running else "启动截图和识别"
         )
-        self._capture_button.setEnabled(self._has_window_target)
+        self._capture_button.setEnabled(self._selected_window is not None)
+
+    def set_capture_info(self, capture_ms, vision_ms):
+        self._status_label.setToolTip(
+            f"截图 {capture_ms:.1f} ms，视觉识别 {vision_ms:.1f} ms"
+        )
+
+    def set_capture_error(self, message):
+        self._status_label.setToolTip(f"截图或处理失败：{message}")
 
     def _set_window_status(self, available, window_title=None):
         status = f"雀魂已运行（{window_title}）" if available else "雀魂未运行"
