@@ -2,6 +2,12 @@
   "window": {
     "title": "雀魂麻將"
   },
+  "application": {
+    "version": "1.0.0"
+  },
+  "announcement": {
+    "read": true
+  },
   "capture": {
     "interval_ms": 200
   },

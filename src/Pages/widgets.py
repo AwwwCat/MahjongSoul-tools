@@ -1,5 +1,4 @@
 from math import cos, pi, sin
-from pathlib import Path
 
 from PySide6.QtCore import (
     QEvent, QEasingCurve, Property, QPoint, QPointF, QRect, QRectF, QSize, Qt, QPropertyAnimation,
@@ -9,10 +8,10 @@ from PySide6.QtWidgets import (
     QAbstractButton, QButtonGroup, QComboBox, QFrame, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
+from .config import PROJECT_ROOT, app_version
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ART_DIR = PROJECT_ROOT / "resources" / "ui"
-VERSION = "1.0.0"
+VERSION = app_version()
 INK = "#572536"
 ROSE = "#ad4d68"
 
@@ -83,7 +82,7 @@ QPushButton[role="section"]:focus { border-color: #d46a88; }
 QPushButton[role="link"] { text-align: left; padding-left: 13px; }
 QComboBox {
     min-height: 30px; min-width: 100px; padding: 0 25px 0 6px;
-    background: transparent; border: none;
+    background: transparent; border: none; font-size: 10pt;
 }
 QComboBox:hover { background: rgba(255, 232, 236, 170); }
 QComboBox:focus { background: rgba(255, 232, 236, 190); }
@@ -91,7 +90,9 @@ QComboBox::drop-down {
     width: 23px; border: none; background: transparent; subcontrol-origin: padding;
     subcontrol-position: top right;
 }
-QComboBox QAbstractItemView { background: #fff7f7; selection-background-color: #fbc4d1; color: #572536; }
+QComboBox QAbstractItemView {
+    background: #fff7f7; selection-background-color: #fbc4d1; color: #572536; font-size: 10pt;
+}
 """
 
 for tone, colors in {

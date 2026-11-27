@@ -48,6 +48,7 @@ class SettingPage(QWidget):
         self._artwork_space.setMinimumWidth(210)
         workspace_layout.addWidget(self._artwork_space, 2)
         body_layout.addWidget(workspace, 1)
+        layout.addWidget(body, 1)
         self._artwork = Artwork(
             "settingspage_ichihime.png",
             "设置页一姬立绘占位",
@@ -85,7 +86,6 @@ class SettingPage(QWidget):
         save.clicked.connect(self._save)
         footer.addWidget(save)
         body_layout.addLayout(footer)
-        layout.addWidget(body, 1)
         for key, switch in self._switches.items():
             switch.setChecked(self._settings.value(key, DEFAULTS[key], type=bool))
             switch.toggled.connect(lambda: self._feedback.setText(""))
