@@ -230,3 +230,6 @@ simple/
 
 # 本地视觉识别记录
 /logs/
+
+# 本机偏好设置
+/settings.ini
