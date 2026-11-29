@@ -11,6 +11,27 @@
   "capture": {
     "interval_ms": 200
   },
+  "analysis": {
+    "yakuman": {
+      "draws_remaining": 18,
+      "call_opportunity_weight": 0.35,
+      "preferences_percent": {
+        "kokushi_musou": 100,
+        "kokushi_musou_13_wait": 100,
+        "suuankou": 100,
+        "suuankou_tanki": 100,
+        "daisangen": 100,
+        "shousuushii": 100,
+        "daisuushii": 100,
+        "tsuuiisou": 100,
+        "chinroutou": 100,
+        "ryuuiisou": 100,
+        "chuuren_poutou": 100,
+        "junsei_chuuren_poutou": 100,
+        "suukantsu": 100
+      }
+    }
+  },
   "vision": {
     "match_score_threshold": 0.55,
     "minimum_match_margin": 0.035,

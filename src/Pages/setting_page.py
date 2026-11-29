@@ -1,26 +1,20 @@
-from pathlib import Path
-
-from PySide6.QtCore import QSettings, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QSettings, Signal
 from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
 from .widgets import (
-    Artwork, LanguageComboBox, Toggle, button, frame, heading, icon_label, label, layout_for, sidebar,
+    Artwork, LanguageComboBox, PROJECT_ROOT, Toggle, button, frame, heading, icon_label, label,
+    layout_for, sidebar,
 )
 
 
 SECTIONS = (
     ("基础设置", "settings"),
-    ("外观设置", "sakura"),
-    ("热键设置", "keyboard"),
-    ("高级设置", "grid"),
+    ("工具设置", "grid"),
+    ("自动化设置", "spark"),
 )
 DEFAULTS = {
-    "start_with_system": False,
-    "start_minimized": False,
-    "close_to_tray": False,
-    "animations": True,
-    "home_artwork": True,
+    "run_minimized": False,
+    "hand_only": False,
 }
 
 
@@ -29,8 +23,14 @@ class SettingPage(QWidget):
 
     def __init__(self):
         super().__init__()
-        self._settings = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
-                                   "AwwwCat", "MahjongSoul-tools")
+        self._settings = QSettings(
+            str(PROJECT_ROOT / "settings.ini"),
+            QSettings.Format.IniFormat,
+        )
+        for key, default in DEFAULTS.items():
+            if not self._settings.contains(key):
+                self._settings.setValue(key, default)
+        self._settings.sync()
         self._switches = {}
         panel = frame("panel")
         layout_for(self, QVBoxLayout).addWidget(panel)
@@ -59,20 +59,8 @@ class SettingPage(QWidget):
         sections.raise_()
         body.raise_()
         self._forms.addWidget(self._basic_settings())
-        appearance, appearance_layout = self._form("外观设置", "调整切页和主页立绘的显示")
-        self._add_toggle(appearance_layout, "animations", "页面切换动画", "切页时使用淡入淡出和水平滑动", "spark")
-        self._add_toggle(appearance_layout, "home_artwork", "显示主页立绘", "在主页左侧显示一姬立绘", "sakura")
-        appearance_layout.addStretch()
-        self._forms.addWidget(appearance)
-        hotkeys, hotkey_layout = self._form("热键设置", "在窗口内切换页面")
-        for key, title in enumerate(("主页", "功能", "设置", "更多"), 1):
-            hotkey_layout.addWidget(self._row(title, "", "keyboard", label(f"Ctrl + {key}", "statusValue")))
-        hotkey_layout.addStretch()
-        self._forms.addWidget(hotkeys)
-        advanced, advanced_layout = self._form("高级设置", "查看本地配置")
-        advanced_layout.addWidget(self._config_row())
-        advanced_layout.addStretch()
-        self._forms.addWidget(advanced)
+        self._forms.addWidget(self._tool_settings())
+        self._forms.addWidget(self._automation_settings())
         self._section_buttons.idClicked.connect(self._change_section)
 
         footer = QHBoxLayout()
@@ -90,25 +78,48 @@ class SettingPage(QWidget):
             switch.setChecked(self._settings.value(key, DEFAULTS[key], type=bool))
             switch.toggled.connect(lambda: self._feedback.setText(""))
 
-    def appearance_preferences(self):
-        return tuple(self._settings.value(key, DEFAULTS[key], type=bool) for key in ("animations", "home_artwork"))
+    def preferences(self):
+        return tuple(
+            self._settings.value(key, DEFAULTS[key], type=bool)
+            for key in ("run_minimized", "hand_only")
+        )
 
     def _basic_settings(self):
         section = QWidget()
         layout = layout_for(section, QVBoxLayout, spacing=14)
-        layout.addWidget(heading("基础设置", "配置工具箱的启动和界面偏好"))
+        layout.addWidget(heading("基础设置", "配置工具箱启动行为"))
         form = QWidget()
         rows = layout_for(form, QVBoxLayout, spacing=6)
-        self._add_toggle(rows, "start_with_system", "开机启动", "预留系统启动偏好", "spark")
-        self._add_toggle(rows, "start_minimized", "启动后最小化", "预留启动状态偏好", "minimize")
-        self._add_toggle(rows, "close_to_tray", "关闭时最小化到托盘", "预留托盘行为偏好", "tile")
+        self._add_toggle(
+            rows,
+            "run_minimized",
+            "运行后最小化",
+            "启动工具并开始截图后最小化窗口",
+            "minimize",
+        )
         language = LanguageComboBox()
         language.setAccessibleName("界面语言")
         language.addItem("简体中文")
         rows.addWidget(self._row("语言设置", "界面显示语言", "more", language))
-        rows.addWidget(self._config_row())
         rows.addStretch()
         layout.addWidget(form, 1)
+        return section
+
+    def _tool_settings(self):
+        section, layout = self._form("工具设置", "设置牌面识别范围")
+        self._add_toggle(
+            layout,
+            "hand_only",
+            "仅检测手牌",
+            "开启时只识别自己的手牌；关闭时识别全部可见牌区",
+            "tile",
+        )
+        layout.addStretch()
+        return section
+
+    def _automation_settings(self):
+        section, layout = self._form("自动化设置", "自动化选项将在相关功能接入后提供")
+        layout.addStretch()
         return section
 
     def _form(self, title, subtitle):
@@ -136,24 +147,6 @@ class SettingPage(QWidget):
         row.addWidget(control)
         return card
 
-    def _config_row(self):
-        action = button("", "folder")
-        action.setFixedSize(40, 35)
-        action.setAccessibleName("打开配置文件夹")
-        action.setToolTip("打开配置文件夹")
-        action.clicked.connect(self._open_config)
-        return self._row("配置文件", "打开本地配置目录", "file", action)
-
-    def _open_config(self):
-        directory = Path(self._settings.fileName()).parent
-        try:
-            directory.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            self._feedback.setText("无法创建配置目录")
-            return
-        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
-            self._feedback.setText("无法打开配置目录")
-
     def _change_section(self, index):
         self._forms.setCurrentIndex(index)
         self._feedback.clear()
@@ -171,4 +164,4 @@ class SettingPage(QWidget):
             self._feedback.setText("设置保存失败")
             return
         self._feedback.setText("设置已保存")
-        self.preferences_saved.emit(*self.appearance_preferences())
+        self.preferences_saved.emit(*self.preferences())

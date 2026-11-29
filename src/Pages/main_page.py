@@ -145,7 +145,7 @@ class PageHost(QWidget):
         page = self._pages[self._current]
         direction = 1 if self._requested > self._current else -1
         page.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        animation = self._slide(page, QPoint(), QPoint(-14 * direction, 0), 105, QEasingCurve.Type.InCubic)
+        animation = self._slide(page, QPoint(), QPoint(-24 * direction, 0), 160, QEasingCurve.Type.InCubic)
         self._play(animation, self._enter)
 
     def _enter(self):
@@ -155,13 +155,13 @@ class PageHost(QWidget):
         page = self._show_requested()
         direction = 1 if self._current >= previous else -1
         page.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        animation = self._slide(page, QPoint(27 * direction, 0), QPoint(), 290, QEasingCurve.Type.OutCubic)
+        animation = self._slide(page, QPoint(58 * direction, 0), QPoint(), 420, QEasingCurve.Type.OutCubic)
         slots = [slot for slot in getattr(page, "reveal_slots", ()) if slot.isVisibleTo(page)]
         for position, slot in enumerate(slots):
-            slot.offset = 12
+            slot.offset = 18
             reveal = QSequentialAnimationGroup()
-            reveal.addPause(position * 22)
-            reveal.addAnimation(animate(slot, b"offset", 12, 0, 220, QEasingCurve.Type.OutCubic))
+            reveal.addPause(position * 30)
+            reveal.addAnimation(animate(slot, b"offset", 18, 0, 280, QEasingCurve.Type.OutCubic))
             animation.addAnimation(reveal)
         self._play(animation, self._finish)
 
@@ -238,6 +238,9 @@ class MainWindow(QWidget):
         self._home = HomePage()
         self._capture_pipeline = None
         self._capture_target = None
+        self._animations_enabled = True
+        self._run_minimized = False
+        self._hand_only = False
         self._functions = FunctionPage()
         self._settings = SettingPage()
         self._host = PageHost((self._home, self._functions, self._settings, MorePage()))
@@ -251,7 +254,7 @@ class MainWindow(QWidget):
         self._home.window_target_changed.connect(self._set_capture_target)
         self._home.capture_requested.connect(self._toggle_capture_pipeline)
         self._settings.preferences_saved.connect(self._apply_preferences)
-        self._apply_preferences(*self._settings.appearance_preferences())
+        self._apply_preferences(*self._settings.preferences())
 
     def resizeEvent(self, event):
         self._home.resize_artwork_layer(event.size())
@@ -297,10 +300,14 @@ class MainWindow(QWidget):
         if self._capture_pipeline is not None:
             return
 
+        self._start_capture_pipeline(minimize=self._run_minimized)
+
+    def _start_capture_pipeline(self, minimize=False):
         pipeline = CapturePipeline(
             self._capture_target[0],
             interval_ms=capture_interval_ms(),
             vision_factory=MahjongVision,
+            vision_regions=self._vision_regions(),
             analysis=AnalysisEngine(),
             control=ControlAdapter(),
         )
@@ -310,6 +317,11 @@ class MainWindow(QWidget):
         pipeline.finished.connect(self._on_capture_finished)
         pipeline.start()
         self._home.set_capture_running(True)
+        if minimize:
+            self.showMinimized()
+
+    def _vision_regions(self):
+        return ("hand",) if self._hand_only else None
 
     def _on_capture_frame(self, update):
         self._home.set_capture_info(update.capture_ms, update.vision_ms)
@@ -325,9 +337,18 @@ class MainWindow(QWidget):
             self._capture_pipeline = None
             self._home.set_capture_running(False)
 
-    def _apply_preferences(self, animations, home_artwork):
-        self._animations_enabled = animations
-        self._home.set_artwork_enabled(home_artwork)
+    def _apply_preferences(self, run_minimized, hand_only):
+        detection_changed = hand_only != self._hand_only
+        self._run_minimized = run_minimized
+        self._hand_only = hand_only
+
+        if detection_changed and self._capture_pipeline is not None:
+            self._capture_pipeline.stop()
+            self._capture_pipeline.wait()
+            self._capture_pipeline = None
+            self._home.set_capture_running(False)
+            if self._capture_target is not None:
+                self._start_capture_pipeline()
 
     def closeEvent(self, event):
         if self._capture_pipeline is not None:
