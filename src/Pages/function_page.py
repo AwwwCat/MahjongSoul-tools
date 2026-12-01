@@ -1,33 +1,95 @@
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QMessageBox,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
 
-from .widgets import RevealSlot, Toggle, button, frame, heading, icon_label, label, layout_for, sidebar
+from Modules.analysis.yakuman import YAKUMAN_NAMES, load_yakuman_config
+
+from .widgets import (
+    RevealSlot,
+    Toggle,
+    button,
+    frame,
+    heading,
+    icon_label,
+    label,
+    layout_for,
+    sidebar,
+)
 
 
 CATEGORIES = (
-    ("全部功能", "sakura"),
-    ("对局辅助", "assist"),
-    ("数据统计", "bars"),
-    ("安全辅助", "shield"),
-    ("扩展工具", "grid"),
+    ("基本功能", "sakura"),
+    ("自动决策", "spark"),
+    ("自动役满", "crown"),
+    ("牌库计算", "tile"),
+    ("危牌提醒", "shield"),
+    ("更多功能", "more"),
 )
 
-# Key, category, title, description, icon, accent, and whether the card has a switch.
-TOOLS = (
-    ("decision", 1, "自动决策", "根据局势提供出牌建议", "spark", "#d95a7b", True),
-    ("riichi", 1, "自动追役满", "提示可能的役满机会", "crown", "#c27642", True),
-    ("discards", 2, "手摸切统计", "统计手牌切牌次数与效率", "bars", "#c27642", False),
-    ("warning", 3, "危牌提醒", "提示可能的危险牌张", "shield", "#d95a7b", True),
-    ("calculator", 4, "牌库计算", "计算剩余牌张与概率", "tile", "#d95a7b", False),
-    ("extensions", 4, "其它扩展功能", "查看扩展工具入口", "settings", "#9466ad", False),
+FEATURES = (
+    (
+        "decision", 1, "自动决策", "根据局势提供出牌建议",
+        "sakura", "#d95a7b",
+    ),
+    (
+        "riichi", 2, "自动役满", "提示并追踪可能的役满机会",
+        "crown", "#c27642",
+    ),
+    (
+        "calculator", 3, "牌库计算", "计算剩余牌张与出现概率",
+        "grid", "#d95a7b",
+    ),
+    (
+        "warning", 4, "危牌提醒", "提示可能放铳的危险牌张",
+        "shield", "#d95a7b",
+    ),
 )
+
+MORE_ITEMS = (
+    (
+        "discards", 5, "手摸切统计", "统计手牌切牌次数与效率",
+        "bars", "#c27642",
+    ),
+    (
+        "extensions", 5, "其它扩展功能", "查看扩展工具入口",
+        "settings", "#9466ad",
+    ),
+)
+
+
+class _NoWheelSlider(QSlider):
+    """Keep wheel input available for the surrounding settings scroller."""
+
+    def wheelEvent(self, event):
+        event.ignore()
 
 
 class FunctionPage(QWidget):
+    feature_toggled = Signal(str, bool)
+
     def __init__(self):
         super().__init__()
-        self._cards = {}
         self.reveal_slots = []
+        self._feature_enabled = {feature[0]: False for feature in FEATURES}
+        self._feature_controls = {}
+        self._master_toggles = {}
+        self._local_toggles = {}
+        self._more_actions = {}
+        self._yakuman_sliders = {}
+        self._yakuman_value_labels = {}
+        self._items = {index: [] for index in range(len(CATEGORIES))}
+        self._syncing = False
+        self._yakuman_config = load_yakuman_config()
+
         panel = frame("panel")
         layout_for(self, QVBoxLayout).addWidget(panel)
         layout = layout_for(panel, QHBoxLayout, (14, 15, 18, 17), 20)
@@ -37,66 +99,264 @@ class FunctionPage(QWidget):
 
         body = QWidget()
         content = layout_for(body, QVBoxLayout, (0, 2, 0, 0), 17)
-        self._heading = heading(CATEGORIES[0][0], "选择你需要的工具")
+        self._heading = heading(CATEGORIES[0][0], "管理功能总开关")
         self._title = self._heading.layout().itemAt(0).widget()
         content.addWidget(self._heading)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; } "
+            "QScrollArea > QWidget > QWidget { background: transparent; } "
+            "QScrollBar:vertical { background: transparent; width: 8px; margin: 0; } "
+            "QScrollBar::handle:vertical { background: #d7a3b2; min-height: 28px; "
+            "border-radius: 4px; } "
+            "QScrollBar::handle:vertical:hover { background: #c96f8d; } "
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { "
+            "height: 0; background: transparent; border: none; } "
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { "
+            "background: transparent; } "
+            "QScrollBar:horizontal { background: transparent; height: 8px; margin: 0; } "
+            "QScrollBar::handle:horizontal { background: #d7a3b2; min-width: 28px; "
+            "border-radius: 4px; } "
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { "
+            "width: 0; background: transparent; border: none; }"
+        )
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        scroll.viewport().setStyleSheet("background: transparent;")
         grid = QWidget()
-        self._grid = layout_for(grid, QGridLayout, spacing=11)
+        grid.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        grid.setStyleSheet("background: transparent;")
+        self._grid = layout_for(grid, QGridLayout, spacing=9)
+        self._grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._grid.setColumnStretch(0, 1)
         self._grid.setColumnStretch(1, 1)
-        content.addWidget(grid)
-        content.addStretch()
+        scroll.setWidget(grid)
+        self._scroll = scroll
+        content.addWidget(scroll, 1)
         layout.addWidget(body, 1)
 
-        for key, category, title, detail, symbol, color, switchable in TOOLS:
-            card, action = self._make_card(title, detail, symbol, color, switchable)
-            self._cards[key] = (category, RevealSlot(card), action)
+        self._build_pages()
         self._show_category(0)
 
-    def _make_card(self, title, detail, symbol, color, switchable):
+    def _build_pages(self):
+        for key, category, title, detail, icon, color in FEATURES:
+            slot, toggle = self._make_switch_card(
+                f"{title}总开关",
+                f"{detail}；此处控制该功能的总开关",
+                icon,
+                color,
+                wide=True,
+            )
+            self._master_toggles[key] = toggle
+            self._register_feature_control(key, toggle)
+            toggle.toggled.connect(
+                lambda checked, feature_key=key: self._set_feature_enabled(
+                    feature_key,
+                    checked,
+                )
+            )
+            self._items[0].append(slot)
+
+            local_slot, local_toggle = self._make_switch_card(
+                title,
+                f"开启或关闭{title}",
+                icon,
+                color,
+                wide=False,
+            )
+            self._local_toggles[key] = local_toggle
+            self._register_feature_control(key, local_toggle)
+            local_toggle.toggled.connect(
+                lambda checked, feature_key=key: self._set_feature_enabled(
+                    feature_key,
+                    checked,
+                )
+            )
+            self._items[category].append(local_slot)
+            if key == "riichi":
+                for target_id, name in YAKUMAN_NAMES.items():
+                    self._items[category].append(
+                        self._make_yakuman_slider(target_id, name)
+                    )
+
+        for key, category, title, detail, icon, color in MORE_ITEMS:
+            slot, action = self._make_action_card(title, detail, icon, color)
+            self._more_actions[key] = action
+            self._items[category].append(slot)
+
+    def _make_switch_card(self, title, detail, icon_name, color, wide):
+        slot, row, glyph = self._card_base(title, detail, icon_name, color, wide)
+        toggle = Toggle(f"{title}开关")
+        toggle.setToolTip(f"切换{title}")
+        row.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        return slot, toggle
+
+    def _make_action_card(self, title, detail, icon_name, color):
+        slot, row, glyph = self._card_base(
+            title,
+            detail,
+            icon_name,
+            color,
+            wide=False,
+        )
+        action = button("", "arrow")
+        action.setFixedSize(32, 32)
+        action.setAccessibleName(f"查看{title}")
+        action.setToolTip(f"查看{title}")
+        action.clicked.connect(
+            lambda: QMessageBox.information(
+                self,
+                title,
+                f"{detail}。此入口等待功能接入。",
+            )
+        )
+        row.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
+        return slot, action
+
+    def _card_base(self, title, detail, icon_name, color, wide):
         card = frame("card")
-        card.setMinimumHeight(110)
-        row = layout_for(card, QHBoxLayout, (14, 10, 13, 10), 12)
-        glyph = {"spark": "sakura", "tile": "grid"}.get(symbol, symbol)
-        row.addWidget(icon_label(glyph, color, 34))
+        if wide:
+            card.setMinimumHeight(110)
+            card.setMaximumHeight(110)
+            icon_size = 34
+            margins = (14, 10, 13, 10)
+            spacing = 12
+            text_spacing = 5
+        else:
+            card.setMinimumHeight(68)
+            card.setMaximumHeight(76)
+            icon_size = 26
+            margins = (11, 6, 12, 6)
+            spacing = 10
+            text_spacing = 2
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        card.setToolTip(detail)
+        row = layout_for(card, QHBoxLayout, margins, spacing)
+        glyph = icon_label(icon_name, color, icon_size)
+        row.addWidget(glyph)
         text = QVBoxLayout()
-        text.setSpacing(5)
+        text.setSpacing(text_spacing)
         text.addWidget(label(title, "cardTitle"))
         text.addWidget(label(detail, "muted"))
         row.addLayout(text, 1)
-        if switchable:
-            actions = QVBoxLayout()
-            actions.setSpacing(5)
-            status = label("未选择", "muted")
-            status.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            action = Toggle(f"{title}（界面预览）")
-            action.toggled.connect(lambda selected: status.setText("已选择" if selected else "未选择"))
-            actions.addWidget(status)
-            actions.addWidget(action, 0, Qt.AlignmentFlag.AlignHCenter)
-            row.addLayout(actions)
-        else:
-            action = button("", "arrow")
-            action.setFixedSize(36, 36)
-            action.setAccessibleName(f"查看{title}")
-            action.setToolTip(f"查看{title}")
-            action.clicked.connect(lambda: QMessageBox.information(self, title, f"{detail}。此入口等待功能接入。"))
-            row.addWidget(action)
-        return card, action
+        return RevealSlot(card), row, glyph
+
+    def _register_feature_control(self, key, toggle):
+        self._feature_controls.setdefault(key, []).append(toggle)
+
+    def _make_yakuman_slider(self, target_id, name):
+        card = frame("card")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        card.setMinimumHeight(58)
+        card.setMaximumHeight(64)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        row = layout_for(card, QHBoxLayout, (12, 6, 12, 6), 10)
+        icon = icon_label("crown", "#c27642", 24)
+        icon.setObjectName("yakumanRowIcon")
+        row.addWidget(icon)
+        text = QWidget()
+        text.setFixedWidth(170)
+        text_layout = layout_for(text, QVBoxLayout, spacing=0)
+        text_layout.addWidget(label(name, "cardTitle"))
+        text_layout.addWidget(label(f"{name}追求率", "muted"))
+        row.addWidget(text)
+        row.addStretch(1)
+
+        slider = _NoWheelSlider(Qt.Orientation.Horizontal)
+        slider.setRange(0, 100)
+        slider.setSingleStep(1)
+        slider.setPageStep(5)
+        slider.setFixedWidth(360)
+        slider.setValue(round(self._yakuman_config.preference(target_id)))
+        slider.setAccessibleName(f"{name}追求率")
+        slider.setToolTip(f"调整{name}的追求率")
+        slider.setStyleSheet(
+            "QSlider::groove:horizontal { height: 6px; background: #ead9dc; "
+            "border-radius: 3px; } "
+            "QSlider::sub-page:horizontal { background: #d95a7b; "
+            "border-radius: 3px; } "
+            "QSlider::handle:horizontal { width: 16px; margin: -5px 0; "
+            "background: #fff8f8; border: 1px solid #d95a7b; "
+            "border-radius: 8px; }"
+        )
+        row.addWidget(slider)
+
+        value_label = label(f"{slider.value()}%", "statusValue")
+        value_label.setFixedWidth(50)
+        value_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        row.addWidget(value_label)
+        slider.valueChanged.connect(
+            lambda value, output=value_label: output.setText(f"{value}%")
+        )
+
+        self._yakuman_sliders[target_id] = slider
+        self._yakuman_value_labels[target_id] = value_label
+        return RevealSlot(card)
+
+    def _set_feature_enabled(self, key, enabled):
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            self._feature_enabled[key] = bool(enabled)
+            for toggle in self._feature_controls[key]:
+                if toggle.isChecked() != bool(enabled):
+                    toggle.blockSignals(True)
+                    toggle.setChecked(bool(enabled))
+                    toggle.blockSignals(False)
+        finally:
+            self._syncing = False
+        self.feature_toggled.emit(key, bool(enabled))
 
     def _show_category(self, index):
         self._title.setText(CATEGORIES[index][0])
+        self._heading.layout().itemAt(1).widget().setText(
+            {
+                0: "管理自动决策、自动役满、牌库计算和危牌提醒的总开关",
+                5: "查看统计与扩展工具",
+            }.get(index, "设置本功能的开关")
+        )
+        wide = index == 0
+        self._grid.setColumnStretch(1, 1 if wide else 0)
         self.reveal_slots.clear()
-        for category, slot, _ in self._cards.values():
-            self._grid.removeWidget(slot)
-            if index and category != index:
-                slot.hide()
-                continue
-            row, column = divmod(len(self.reveal_slots), 2)
+        for category, slots in self._items.items():
+            for slot in slots:
+                self._grid.removeWidget(slot)
+                if category != index:
+                    slot.hide()
+        for slot in self._items[index]:
+            if wide:
+                row, column = divmod(len(self.reveal_slots), 2)
+            else:
+                row, column = len(self.reveal_slots), 0
             self._grid.addWidget(slot, row, column)
             slot.show()
             self.reveal_slots.append(slot)
 
+    def feature_enabled(self, key):
+        return self._feature_enabled[key]
+
+    def yakuman_preferences(self):
+        return {
+            target_id: slider.value()
+            for target_id, slider in self._yakuman_sliders.items()
+        }
+
     def select_feature(self, key):
-        self._category_buttons.button(0).setChecked(True)
-        self._show_category(0)
-        return self._cards[key][2]
+        if key in self._local_toggles:
+            index = next(item[1] for item in FEATURES if item[0] == key)
+            self._category_buttons.button(index).setChecked(True)
+            self._show_category(index)
+            return self._local_toggles[key]
+        if key in self._more_actions:
+            self._category_buttons.button(5).setChecked(True)
+            self._show_category(5)
+            return self._more_actions[key]
+        raise KeyError(key)

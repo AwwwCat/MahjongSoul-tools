@@ -122,6 +122,13 @@ def label(text, role=""):
 def frame(role):
     widget = PanelFrame() if role == "panel" else QFrame()
     widget.setProperty("role", role)
+    if role == "card":
+        widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        widget.setObjectName("cardSurface")
+        widget.setStyleSheet(
+            "QFrame#cardSurface { background-color: rgba(255, 252, 252, 225); "
+            "border: 1px solid #efced5; border-radius: 16px; }"
+        )
     return widget
 
 

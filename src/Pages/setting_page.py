@@ -1,9 +1,15 @@
-from PySide6.QtCore import QSettings, Signal
-from PySide6.QtWidgets import QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QSettings, Qt, Signal
+from PySide6.QtWidgets import (
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .widgets import (
-    Artwork, LanguageComboBox, PROJECT_ROOT, Toggle, button, frame, heading, icon_label, label,
-    layout_for, sidebar,
+    Artwork, LanguageComboBox, PROJECT_ROOT, RevealSlot, Toggle, button, frame, heading,
+    icon_label, label, layout_for, sidebar,
 )
 
 
@@ -23,6 +29,8 @@ class SettingPage(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.reveal_slots = []
+        self._section_animation = None
         self._settings = QSettings(
             str(PROJECT_ROOT / "settings.ini"),
             QSettings.Format.IniFormat,
@@ -135,6 +143,7 @@ class SettingPage(QWidget):
 
     def _row(self, title, subtitle, symbol, control):
         card = frame("card")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         card.setMinimumHeight(58)
         row = layout_for(card, QHBoxLayout, (11, 4, 12, 4), 10)
         row.addWidget(icon_label(symbol, size=24))
@@ -145,11 +154,56 @@ class SettingPage(QWidget):
             text.addWidget(label(subtitle, "muted"))
         row.addLayout(text, 1)
         row.addWidget(control)
-        return card
+        slot = RevealSlot(card)
+        self.reveal_slots.append(slot)
+        return slot
 
     def _change_section(self, index):
-        self._forms.setCurrentIndex(index)
         self._feedback.clear()
+        if index == self._forms.currentIndex():
+            return
+        self._animate_section_change(index)
+
+    def _animate_section_change(self, index):
+        if self._section_animation is not None:
+            self._section_animation.stop()
+            self._section_animation.deleteLater()
+            self._section_animation = None
+
+        effect = self._forms.graphicsEffect()
+        if not isinstance(effect, QGraphicsOpacityEffect):
+            effect = QGraphicsOpacityEffect(self._forms)
+            self._forms.setGraphicsEffect(effect)
+        effect.setOpacity(1.0)
+
+        fade_out = QPropertyAnimation(effect, b"opacity", self)
+        fade_out.setDuration(100)
+        fade_out.setStartValue(1.0)
+        fade_out.setEndValue(0.0)
+        fade_out.setEasingCurve(QEasingCurve.Type.InCubic)
+        fade_out.finished.connect(lambda: self._fade_in_section(index, effect))
+        self._section_animation = fade_out
+        fade_out.start()
+
+    def _fade_in_section(self, index, effect):
+        if self._section_animation is not None:
+            self._section_animation.deleteLater()
+        self._forms.setCurrentIndex(index)
+        fade_in = QPropertyAnimation(effect, b"opacity", self)
+        fade_in.setDuration(180)
+        fade_in.setStartValue(0.0)
+        fade_in.setEndValue(1.0)
+        fade_in.setEasingCurve(QEasingCurve.Type.OutCubic)
+        fade_in.finished.connect(self._finish_section_animation)
+        self._section_animation = fade_in
+        fade_in.start()
+
+    def _finish_section_animation(self):
+        animation = self.sender()
+        if animation is not None:
+            animation.deleteLater()
+        self._section_animation = None
+        self._forms.setGraphicsEffect(None)
 
     def _reset(self):
         for key, value in DEFAULTS.items():
