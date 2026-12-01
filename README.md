@@ -22,13 +22,15 @@
 </div>
 
 ## 主要功能 
+- 自动追役满
 
 ## 辅助功能 
 
 ## 致谢 
 - [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights)：框架设计、模板匹配参考 
 - [MahjongSoul Vision Advisor](https://github.com/guangjiaohuoqiubumingzhong/MahjongSoul-Vision-Advisor)：模板匹配定位参考 
-- [mahjong](https://github.com/MahjongRepository/mahjong)：日麻的和牌判定参考 
+- [mahjong](https://github.com/MahjongRepository/mahjong)：日麻的和牌判定库
+- [pyautogui](https://github.com/asweigart/pyautogui?tab=readme-ov-file)：鼠标移动库 
 - [ChatGPT](https://chatgpt.com/)：生图工具，代码辅助 
 - [DeepSeek](https://www.deepseek.com/)：代码辅助 
 ## 声明 
