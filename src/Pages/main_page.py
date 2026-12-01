@@ -3,7 +3,14 @@ from PySide6.QtCore import (
     QRectF, QSequentialAnimationGroup, QSize, Qt, Signal,
 )
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import QButtonGroup, QGraphicsOpacityEffect, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QVBoxLayout,
+    QWidget,
+)
 
 if __package__ == "Pages":
     from Modules.analysis import AnalysisEngine
@@ -19,7 +26,20 @@ from .function_page import FunctionPage
 from .home_page import HomePage
 from .more_page import MorePage
 from .setting_page import SettingPage
-from .widgets import ART_DIR, PROJECT_ROOT, THEME, VERSION, button, frame, icon, label, layout_for, sakura, waves
+from .widgets import (
+    ART_DIR,
+    PROJECT_ROOT,
+    THEME,
+    VERSION,
+    apply_tooltip_theme,
+    button,
+    frame,
+    icon,
+    label,
+    layout_for,
+    sakura,
+    waves,
+)
 
 
 class TitleBar(QWidget):
@@ -204,6 +224,7 @@ class MainWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setWindowTitle("雀魂小工具箱")
         self.setStyleSheet(THEME)
+        apply_tooltip_theme(QApplication.instance())
         self._background = QPixmap(str(ART_DIR / "background.png"))
         icon_path = ART_DIR / "app-icon.png"
         if not icon_path.is_file():

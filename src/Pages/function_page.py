@@ -86,6 +86,10 @@ class FunctionPage(QWidget):
         self._more_actions = {}
         self._yakuman_sliders = {}
         self._yakuman_value_labels = {}
+        self._yakuman_subtitle_labels = {}
+        self._feature_option_slots = {
+            feature[0]: [] for feature in FEATURES
+        }
         self._items = {index: [] for index in range(len(CATEGORIES))}
         self._syncing = False
         self._yakuman_config = load_yakuman_config()
@@ -141,6 +145,8 @@ class FunctionPage(QWidget):
         layout.addWidget(body, 1)
 
         self._build_pages()
+        for key in self._feature_enabled:
+            self._apply_feature_lock(key)
         self._show_category(0)
 
     def _build_pages(self):
@@ -180,9 +186,9 @@ class FunctionPage(QWidget):
             self._items[category].append(local_slot)
             if key == "riichi":
                 for target_id, name in YAKUMAN_NAMES.items():
-                    self._items[category].append(
-                        self._make_yakuman_slider(target_id, name)
-                    )
+                    slider_slot = self._make_yakuman_slider(target_id, name)
+                    self._items[category].append(slider_slot)
+                    self._feature_option_slots[key].append(slider_slot)
 
         for key, category, title, detail, icon, color in MORE_ITEMS:
             slot, action = self._make_action_card(title, detail, icon, color)
@@ -191,8 +197,8 @@ class FunctionPage(QWidget):
 
     def _make_switch_card(self, title, detail, icon_name, color, wide):
         slot, row, glyph = self._card_base(title, detail, icon_name, color, wide)
+        slot._content.setToolTip("")
         toggle = Toggle(f"{title}开关")
-        toggle.setToolTip(f"切换{title}")
         row.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
         return slot, toggle
 
@@ -252,18 +258,20 @@ class FunctionPage(QWidget):
     def _make_yakuman_slider(self, target_id, name):
         card = frame("card")
         card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        card.setMinimumHeight(58)
-        card.setMaximumHeight(64)
+        card.setMinimumHeight(68)
+        card.setMaximumHeight(76)
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        row = layout_for(card, QHBoxLayout, (12, 6, 12, 6), 10)
-        icon = icon_label("crown", "#c27642", 24)
+        row = layout_for(card, QHBoxLayout, (11, 6, 12, 6), 10)
+        icon = icon_label("crown", "#c27642", 26)
         icon.setObjectName("yakumanRowIcon")
         row.addWidget(icon)
         text = QWidget()
         text.setFixedWidth(170)
         text_layout = layout_for(text, QVBoxLayout, spacing=0)
         text_layout.addWidget(label(name, "cardTitle"))
-        text_layout.addWidget(label(f"{name}追求率", "muted"))
+        subtitle = label(f"{name}追求率", "muted")
+        text_layout.addWidget(subtitle)
+        self._yakuman_subtitle_labels[target_id] = subtitle
         row.addWidget(text)
         row.addStretch(1)
 
@@ -274,7 +282,6 @@ class FunctionPage(QWidget):
         slider.setFixedWidth(360)
         slider.setValue(round(self._yakuman_config.preference(target_id)))
         slider.setAccessibleName(f"{name}追求率")
-        slider.setToolTip(f"调整{name}的追求率")
         slider.setStyleSheet(
             "QSlider::groove:horizontal { height: 6px; background: #ead9dc; "
             "border-radius: 3px; } "
@@ -282,7 +289,11 @@ class FunctionPage(QWidget):
             "border-radius: 3px; } "
             "QSlider::handle:horizontal { width: 16px; margin: -5px 0; "
             "background: #fff8f8; border: 1px solid #d95a7b; "
-            "border-radius: 8px; }"
+            "border-radius: 8px; } "
+            "QSlider::groove:horizontal:disabled { background: #b7a4aa; } "
+            "QSlider::sub-page:horizontal:disabled { background: #8c737b; } "
+            "QSlider::handle:horizontal:disabled { background: #d7cdd0; "
+            "border-color: #8c737b; }"
         )
         row.addWidget(slider)
 
@@ -313,7 +324,31 @@ class FunctionPage(QWidget):
                     toggle.blockSignals(False)
         finally:
             self._syncing = False
+        self._apply_feature_lock(key)
         self.feature_toggled.emit(key, bool(enabled))
+
+    def _apply_feature_lock(self, key):
+        enabled = self._feature_enabled[key]
+        locked = not enabled
+        for slot in self._feature_option_slots[key]:
+            card = slot._content
+            card.setEnabled(enabled)
+            card.setProperty("locked", locked)
+            card.style().unpolish(card)
+            card.style().polish(card)
+            card.update()
+            for child in card.findChildren(QWidget):
+                child.style().unpolish(child)
+                child.style().polish(child)
+                child.update()
+        if key == "riichi":
+            for slider in self._yakuman_sliders.values():
+                slider.setEnabled(enabled)
+            for target_id, subtitle in self._yakuman_subtitle_labels.items():
+                name = YAKUMAN_NAMES[target_id]
+                subtitle.setText(
+                    f"{name}追求率" if enabled else "未开启 · 已锁定"
+                )
 
     def _show_category(self, index):
         self._title.setText(CATEGORIES[index][0])

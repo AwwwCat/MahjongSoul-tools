@@ -9,14 +9,14 @@ if __package__:
     )
     from .Pages.announcement_dialog import AnnouncementDialog
     from .Pages.main_page import MainWindow
-    from .Pages.widgets import VERSION
+    from .Pages.widgets import VERSION, apply_tooltip_theme
 else:
     from Pages.config import (
         PROJECT_ROOT, announcement_read, set_announcement_read,
     )
     from Pages.announcement_dialog import AnnouncementDialog
     from Pages.main_page import MainWindow
-    from Pages.widgets import VERSION
+    from Pages.widgets import VERSION, apply_tooltip_theme
 
 
 def _show_announcement(window):
@@ -49,6 +49,7 @@ def _show_announcement(window):
 
 def main():
     app = QApplication(sys.argv)
+    apply_tooltip_theme(app)
     window = MainWindow()
     window.show()
     QTimer.singleShot(0, lambda: _show_announcement(window))

@@ -3,9 +3,29 @@ from math import cos, pi, sin
 from PySide6.QtCore import (
     QEvent, QEasingCurve, Property, QPoint, QPointF, QRect, QRectF, QSize, Qt, QPropertyAnimation,
 )
-from PySide6.QtGui import QColor, QFontMetrics, QIcon, QLinearGradient, QMovie, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QIcon,
+    QLinearGradient,
+    QMovie,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
-    QAbstractButton, QButtonGroup, QComboBox, QFrame, QLabel, QPushButton, QVBoxLayout, QWidget,
+    QAbstractButton,
+    QButtonGroup,
+    QComboBox,
+    QFrame,
+    QLabel,
+    QPushButton,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
 )
 
 from .config import PROJECT_ROOT, app_version
@@ -95,6 +115,32 @@ QComboBox QAbstractItemView {
 }
 """
 
+TOOLTIP_THEME = """
+QToolTip {
+    background-color: #fff7f8;
+    color: #572536;
+    border: 1px solid #e3a8b6;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 13px;
+}
+"""
+
+
+def apply_tooltip_theme(app):
+    """Apply one global light theme to native Qt tooltip windows."""
+    if app is not None:
+        app.setStyleSheet(TOOLTIP_THEME)
+    palette = QToolTip.palette()
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#fff7f8"))
+    palette.setColor(QPalette.ColorRole.ToolTipText, QColor("#572536"))
+    QToolTip.setPalette(palette)
+    font = QFont("Microsoft YaHei UI", 10)
+    QToolTip.setFont(font)
+
+
+THEME += TOOLTIP_THEME
+
 for tone, colors in {
     "pink": ("#f8a1b0", "#dc5277", "#c53360"),
     "violet": ("#ceafd9", "#9466ad", "#85559f"),
@@ -127,7 +173,10 @@ def frame(role):
         widget.setObjectName("cardSurface")
         widget.setStyleSheet(
             "QFrame#cardSurface { background-color: rgba(255, 252, 252, 225); "
-            "border: 1px solid #efced5; border-radius: 16px; }"
+            "border: 1px solid #efced5; border-radius: 16px; } "
+            "QFrame#cardSurface[locked=\"true\"] { "
+            "background-color: rgba(104, 80, 89, 72); border-color: #c6aab2; } "
+            "QFrame#cardSurface[locked=\"true\"] QLabel { color: #806b72; }"
         )
     return widget
 
@@ -352,7 +401,6 @@ class Toggle(QAbstractButton):
         super().__init__()
         self.setCheckable(True)
         self.setAccessibleName(name)
-        self.setToolTip(name)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedSize(58, 29)
