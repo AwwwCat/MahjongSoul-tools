@@ -2,7 +2,7 @@
 <!-- markdownlint-disable -->
 
 <div align="center">
-<img alt="LOGO" src="docs\pictures\logo.png" width="256" height="256" />
+<img alt="LOGO" src="resources\ui\icon.png" width="256" height="256" />
 
 <!-- markdownlint-restore -->
 
@@ -26,11 +26,12 @@
 
 ## 辅助功能 
 
-## 致谢 
-- [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights)：框架设计、模板匹配参考 
-- [MahjongSoul Vision Advisor](https://github.com/guangjiaohuoqiubumingzhong/MahjongSoul-Vision-Advisor)：模板匹配定位参考 
+## 致谢
 - [mahjong](https://github.com/MahjongRepository/mahjong)：日麻的和牌判定库
-- [pyautogui](https://github.com/asweigart/pyautogui?tab=readme-ov-file)：鼠标移动库 
-- [ChatGPT](https://chatgpt.com/)：生图工具，代码辅助 
-- [DeepSeek](https://www.deepseek.com/)：代码辅助 
-## 声明 
+- [pyautogui](https://github.com/asweigart/pyautogui?tab=readme-ov-file)：鼠标移动库
+- [MahjongSoul Vision Advisor](https://github.com/guangjiaohuoqiubumingzhong/MahjongSoul-Vision-Advisor)：模板匹配定位参考
+- [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights)：框架设计、模板匹配参考
+- [PCL](https://github.com/Meloong-Git/PCL)：UI动画参考
+- [ChatGPT](https://chatgpt.com/)：生图工具，代码辅助
+- [DeepSeek](https://www.deepseek.com/)：代码辅助
+## 声明
