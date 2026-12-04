@@ -2,7 +2,7 @@
 <!-- markdownlint-disable -->
 
 <div align="center">
-<img alt="LOGO" src="resources\ui\icon.png" width="256" height="256" />
+<img alt="LOGO" src="docs\pictures\logo_1024.png" width="256" height="256" />
 
 <!-- markdownlint-restore -->
 
