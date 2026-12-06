@@ -1,247 +1,108 @@
 # AGENTS.md
 
-This document defines the development, modification, testing, and documentation conventions for AI coding agents and contributors working in this repository. Follow these instructions unless the user explicitly provides different requirements.
+本文件是项目的开发约定。用户当前请求优先级最高；存在子目录 `AGENTS.md` 时，优先遵循更具体的规则。
 
-## 1. General Principles
+## 1. 基本原则
 
-1. **Understand before changing**: Inspect the project structure, entry points, configuration files, and relevant modules before making changes. Understand the existing architecture and call relationships. Do not perform broad rewrites without reviewing the affected code.
-2. **Preserve the existing design**: Follow the project's current technology stack, naming conventions, coding style, and directory structure. Do not replace frameworks, introduce major dependencies, or refactor unrelated modules without a clear reason.
-3. **Keep changes focused**: Modify only the files required to complete the requested task. Avoid unrelated cleanup, formatting, or renaming.
-4. **Prioritize maintainability**: Keep code readable and responsibilities well-defined. Avoid duplicated implementations, unnecessary abstractions, and needless complexity.
-5. **Confirm high-impact changes**: Explain the impact and obtain the user's confirmation before destructive operations, data deletion, configuration migrations, behavior-changing API modifications, or major architectural changes.
-6. **Report results honestly**: Never claim that tests or commands passed unless they were actually run. Clearly report environmental limitations and unverified behavior.
+- 修改前先阅读相关代码、调用方和 `interpret/` 文档。
+- 只做满足需求的最小修改，遵循现有技术栈、目录结构、命名和代码风格。
+- 未经确认，不进行大规模重构、删除用户数据、配置迁移或行为不兼容的接口变更。
+- 不引入无必要的新依赖。
+- 如实报告测试结果、环境限制和未验证内容。
 
-## 2. Code Documentation Requirements
+## 2. 代码文档
 
-### 2.1 Centralized Documentation Directory
+- 每个代码文件必须在 `interpret/` 下有一份同名文档，目录结构与源码一致。
+- 命名规则：`main.py → main_py.md`，`main_page.py → main_page_py.md`。
+- 不得把代码逻辑文档放在源码旁边或其他目录。
+- 文档按实际执行顺序说明：职责、依赖与输入、执行流程、重要类/函数/变量、调用关系、约束与边界情况。
+- 修改代码时同步更新文档；新增代码文件时同时新增文档；删除或移动代码文件时同步处理文档。
+- 配置、资源和纯数据文件不强制编写代码文档。
 
-All code-file documentation must be stored in the `interpret/` directory at the project root. Do not place these documentation files next to the source files.
+## 3. 版本与更新日志
 
-The directory structure inside `interpret/` must mirror the source-code directory structure in the project root. Recreate each source file's path relative to the project root under `interpret/`.
-
-For example, given this project structure:
-
-```text
-Project/
-├── AGENTS.md
-├── main.py
-├── camera/
-│   ├── camera.cs
-│   └── capture/
-│       └── frame_processor.cpp
-├── utils/
-│   └── image_tools.py
-└── interpret/
-```
-
-The corresponding documentation structure must be:
-
-```text
-Project/
-└── interpret/
-    ├── main_py.md
-    ├── camera/
-    │   ├── camera_cs.md
-    │   └── capture/
-    │       └── frame_processor_cpp.md
-    └── utils/
-        └── image_tools_py.md
-```
-
-Rules:
-
-- If a source file is located in the project root, place its documentation file directly in the root of `interpret/`.
-- If a source file is located in a subdirectory, recreate the same relative directory under `interpret/`.
-- Do not place all documentation files flat in the root of `interpret/`.
-- Do not place these code documentation files in another documentation directory.
-- Use `interpret/` only for code-logic documentation and, when genuinely useful, a documentation index. Do not store source-code copies, build outputs, or temporary files there.
-
-### 2.2 Documentation File Naming
-
-Every code file must have one corresponding Markdown documentation file named using this format:
-
-`source_filename_extension.md`
-
-Examples:
-
-| Source code file | Documentation path relative to `interpret/` |
-|---|---|
-| `main.py` | `main_py.md` |
-| `camera.cs` | `camera_cs.md` |
-| `ImageProcessor.cpp` | `ImageProcessor_cpp.md` |
-| `utils.ts` | `utils_ts.md` |
-| `MainWindow.xaml.cs` | `MainWindow.xaml_cs.md` |
-
-Preserve the original filename's capitalization and all parts before the final extension. Replace the separator before the final extension with an underscore. For example, `MainWindow.xaml.cs` maps to `MainWindow.xaml_cs.md`.
-
-### 2.3 Documentation Content and Logical Order
-
-Documentation must be based on the actual implementation and describe the code in execution or processing order. Use the following structure as a guideline:
+- 当前版本保存在 `config.json` 的 `application.version`。
+- 只有用户可见的软件功能变化才递增版本，且只递增最后一位，保持现有位数格式，例如 `0.1.001 → 0.1.002`。
+- 未经用户明确要求，不修改版本前两位。
+- 功能更新必须在 `UPDATE.md` 的 `## 更新日志` 下方、旧条目前面添加：
 
 ```markdown
-# source_filename.ext
-
-## 1. File Responsibilities
-Describe the file's purpose, the module it belongs to, and its relationships with other modules.
-
-## 2. Dependencies and Inputs
-Describe important imports, dependent classes or functions, input parameters, configuration values, and external data.
-
-## 3. Execution and Processing Flow
-Explain the logic step by step in the order it is executed:
-1. Initialization and preparation;
-2. Data input, loading, or reception;
-3. Core processing;
-4. Output, display, storage, or transfer of results;
-5. Error handling, resource cleanup, and termination.
-
-## 4. Important Classes, Functions, and Variables
-Explain the purpose of important classes, functions, methods, and variables, including how they interact.
-
-## 5. Call Relationships
-Describe which modules this file calls and which modules call its interfaces.
-
-## 6. Notes and Constraints
-Record important constraints, edge cases, thread-safety requirements, resource lifetimes, and performance considerations.
+- **v0.1.002**：简短说明。
 ```
 
-Additional requirements:
+- 更新说明尽量短。
+- 文档、测试、格式、构建流程等非功能性修改不递增版本，也不写更新条目。
 
-- Descriptions must match the current code. Never infer implementation details from filenames or comments alone.
-- Explain the logic in execution order. Where necessary, distinguish program startup order, function-call order, and event- or callback-driven execution.
-- For complex algorithms, explain the main stages, key parameters, and data flow. A line-by-line translation of the source code is not required.
-- For GUI, asynchronous, multithreaded, callback-based, or event-driven code, explain what triggers execution and when it occurs.
-- Configuration files, resource files, generated files, and pure data files do not require code documentation. Add suitable documentation when their contents are important to understanding the project.
-- When adding a code file, create its documentation file in the corresponding location under `interpret/` in the same task. Do not wait for the user to request it.
-- Whenever code logic changes, update its corresponding documentation. Also update related documentation when file responsibilities or call relationships change.
-- When deleting a code file, review and remove or revise its corresponding documentation under `interpret/` to prevent stale documentation.
-- When moving or renaming a code file, move or rename its documentation accordingly so that the directory structure under `interpret/` continues to mirror the source tree.
+## 4. Python 环境与依赖
 
-## 3. Python Environments and Dependency Management
-
-### 3.1 Update `requirements.txt` Whenever a Python Environment Is Set Up
-
-Whenever a Python environment is newly created, downloaded, migrated, or configured for this project, inspect and maintain `requirements.txt` in the project root or the project's established dependency-management location.
-
-- Add all third-party Python packages required to run the project.
-- Prefer direct dependencies: packages actually imported by project code or explicitly required at runtime. Do not list Python standard-library modules.
-- Use package distribution names recognized by pip, not assumed import names.
-- Pin versions when reproducibility or compatibility requires it, for example `numpy==1.26.4`.
-- When strict pinning is unnecessary, use reasonable version ranges, for example `opencv-python>=4.8,<5.0`.
-- If the project requires a platform-specific or GPU-specific build of PyTorch or another package, document the appropriate installation procedure and supported environment. Do not present a platform-specific command as a universal installation command.
-- After environment migration or dependency changes, update `requirements.txt` and check for conflicting or duplicate dependencies.
-
-### 3.2 Installation and Verification
-
-The recommended installation command is:
+- 第三方依赖写入根目录 `requirements.txt`，不要写入标准库。
+- 新建、迁移或配置 Python 环境，或依赖发生变化时，更新 `requirements.txt`。
+- 安装与验证：
 
 ```bash
 python -m pip install -r requirements.txt
-```
-
-After adding or changing dependencies, verify the target environment:
-
-```bash
 python -m pip check
 python -m pip freeze
 ```
 
-Use `pip freeze` to inspect the environment, but do not blindly copy every installed package into `requirements.txt`. If exact environment reproduction is required, maintain a separate lock file or environment specification.
+- 使用多个环境、不同系统或 CUDA/PyTorch 版本时，维护环境说明。
+- 不提交密码、Token、私钥、个人绝对路径或其他敏感信息。
 
-### 3.3 Environment Documentation
+## 5. 编码要求
 
-When a project uses multiple Python environments, different operating systems, or specific CUDA/PyTorch combinations, maintain an environment setup document containing at least:
+- 命名清晰，函数和类职责单一，避免重复实现。
+- 保留现有类型标注和接口约定；修改公共接口时更新所有调用方。
+- 优先保证鲁棒性：校验空值、非法类型、范围越界、重复数据、异常配置和资源不可用等输入。
+- 对文件、网络、设备、图像识别和外部输入进行必要错误处理；不要用宽泛异常静默吞掉错误。
+- 失败时保持状态一致，提供明确错误或安全回退，避免崩溃、死锁和部分更新。
+- 处理并发、重入、重复触发和中断场景，确保操作可重复且不会破坏已有状态。
+- UI 状态必须一致，无效操作应禁用或给出明确提示。
+- 正确释放文件、线程、锁、窗口和硬件资源。
+- 不执行不可信脚本，不硬编码凭据。
+- 在保证正确性的前提下优化明显瓶颈，不做未经验证的性能改造。
 
-- Python version;
-- Operating system and required system dependencies;
-- Virtual environment creation and activation instructions;
-- Dependency installation commands;
-- GPU, CUDA, cuDNN, and PyTorch version requirements, when applicable;
-- Known compatibility issues and their solutions.
+## 6. 测试与验证
 
-Never commit machine-specific absolute paths, personal usernames, passwords, access tokens, or other sensitive information.
+- 修改后运行相关测试、语法检查和关键路径验证。
+- 新功能补充测试；修复缺陷时尽量补充回归测试。
+- 测试输入和夹具放在 `tests/asset/`。
+- 测试输出、日志、截图放在 `tests/output/`。
+- `build/` 只能存放应用构建产物，不能存放测试或验证文件。
+- 不要每次修改后截图；只有用户明确要求或确实需要视觉验证时才生成截图。
+- GUI、硬件或外部服务无法自动测试时，说明人工验证步骤和限制。
+- 不得删除或削弱测试来让结果通过。
 
-## 4. Coding Standards
+## 7. 文件管理
 
-1. **Clear naming**: Use names that accurately communicate the purpose of variables, functions, classes, and modules. Follow the project's established naming conventions.
-2. **Single responsibility**: Keep functions and classes focused. Avoid placing large amounts of unrelated logic in one function.
-3. **Meaningful comments**: Comment complex algorithms, non-obvious processing, important parameters, and compatibility workarounds. Explain why a decision is made rather than merely repeating what the code does.
-4. **Error handling**: Handle operations that may fail, including file I/O, network communication, device connections, external input, and resource allocation. Do not hide errors with overly broad exception handling.
-5. **Resource management**: Release file handles, camera devices, database connections, threads, locks, and other system resources appropriately. Prefer context managers or the project's existing resource-management patterns.
-6. **Types and interfaces**: Preserve existing type annotations and interface conventions. When changing a public interface, inspect all callers and update them as needed.
-7. **Security**: Never hardcode secrets, passwords, or tokens. Do not execute untrusted scripts. Validate external input where appropriate.
-8. **Performance**: Avoid unnecessary repeated computation, frequent creation of large objects, and needless data copying. Identify bottlenecks before optimizing. Do not sacrifice correctness for unverified performance gains.
+- 新建文件放在职责对应目录，避免重复 README、配置和依赖清单。
+- 不覆盖用户文件；确需覆盖或删除时先确认。
+- `.gitignore` 应排除虚拟环境、缓存、构建产物、日志和临时文件。
+- 不提交大型数据集、模型权重、运行时输出或个人配置。
+- AI 不执行 `git add`、`git commit`、`git tag`、`git push` 或任何改写提交历史的操作；提交由用户自行完成。
+- 可使用只读的 `git status`、`git diff`、`git log` 检查工作区和变更。
 
-## 5. Workflow for Modifying an Existing Project
+## 8. 开发流程
 
-For each development task, follow this workflow whenever practical:
+1. 检查项目结构、相关代码和已有文档。
+2. 确认需求、影响范围和必要假设。
+3. 实现最小完整修改。
+4. 更新 `interpret/` 文档及其他相关说明。
+5. 功能性修改时递增补丁版本并更新 `UPDATE.md`。
+6. 依赖变化时更新 `requirements.txt` 和环境文档。
+7. 运行相关测试、编译检查和关键路径验证。
+8. 检查 diff、临时文件、调试代码和敏感信息。
+9. 汇报修改文件、验证结果和已知限制。
 
-1. Inspect the project structure and relevant files. Identify the language, framework, entry points, and execution procedures.
-2. Read the code being changed and its corresponding documentation under `interpret/`. Trace relevant call relationships.
-3. Identify the requested outcome, affected files, and potential impact on existing functionality.
-4. Implement the smallest change that correctly satisfies the request. Avoid unrelated refactoring.
-5. Create or update the corresponding Markdown documentation under the mirrored directory in `interpret/` for every affected code file.
-6. If the Python environment or dependencies change, update `requirements.txt` and the environment setup documentation.
-7. Run tests, static checks, or focused verification commands relevant to the changes.
-8. Review the final diff for unintended modifications, debug code, temporary files, and sensitive information.
-9. Summarize the changes, affected files, verification results, and unresolved issues for the user.
+## 9. 完成检查
 
-## 6. Testing and Quality Assurance
-
-- Run existing project tests when relevant. Do not delete or weaken tests merely to make them pass.
-- When adding important functionality, add appropriate tests where practical. When fixing a bug, add a regression test that reproduces the issue whenever possible.
-- For hardware, GUI, or external-service functionality that cannot be tested automatically, describe the required manual verification steps and limitations.
-- After modifications, check syntax, imports, configuration, and critical call paths as appropriate.
-- When a test fails, distinguish problems introduced by the current changes from pre-existing project or environment issues. Never conceal failures.
-- Do not connect to production hardware, perform real transactions, delete user data, or execute other actions with real-world side effects without authorization.
-
-## 7. File and Directory Management
-
-- Follow the existing project structure. Place new files in directories appropriate to their responsibilities.
-- The directory structure under `interpret/` must mirror the source-code directory structure in the project root.
-- Do not create multiple redundant README files, configuration files, or dependency manifests.
-- Maintain `.gitignore` to prevent virtual environments (such as `.venv/`, `venv/`, and `env/`), caches, build artifacts, logs, temporary files, and local IDE state from being committed unless explicitly required.
-- Check that large datasets, model weights, runtime outputs, and personal configuration files are not accidentally added to version control.
-- Do not overwrite user-owned files or data. Obtain confirmation before overwriting when necessary.
-- Do not move, rename, or delete files unless required by the task or explicitly requested by the user.
-
-## 8. Documentation Maintenance
-
-In addition to code-logic documentation under `interpret/`, maintain the following documents when appropriate for the project:
-
-- `README.md`: Project purpose, feature overview, directory structure, and usage instructions.
-- `requirements.txt`: Direct Python dependencies.
-- `.gitignore`: Files and directories excluded from version control.
-- `CHANGELOG.md`: Important changes between releases, when needed.
-- `docs/`: Detailed architecture, environment setup, user guides, and algorithm documentation.
-
-The `interpret/` directory is reserved for code-file logic documentation and should not be mixed with user-facing project documentation. Keep all documentation consistent with the implementation. If documentation conflicts with the current code, treat the current implementation and user-confirmed design requirements as authoritative, then update the documentation.
-
-## 9. Collaboration with the User
-
-- Communicate in the language used by the user. Unless the project has an established language convention, user-facing explanations and project documentation should default to Simplified Chinese.
-- When multiple solutions are viable, recommend one and explain the reason for choosing it.
-- Clearly state important assumptions, version constraints, and potential risks.
-- Do not change explicitly requested functionality, UI design, algorithmic approaches, or technology choices without authorization.
-- If the user requests a fix for one specific issue, do not use that task as an opportunity to change unrelated behavior.
-- At delivery, identify all created, modified, and deleted files.
-
-## 10. Final Checklist
-
-Before completing a task, verify the following:
-
-- [ ] Relevant code and project conventions have been reviewed.
-- [ ] Changes are limited to the user's request; no unrelated modifications were introduced.
-- [ ] Every newly created code file has a corresponding `filename_extension.md` under `interpret/`.
-- [ ] The directory structure under `interpret/` mirrors the source-code directory structure.
-- [ ] Documentation for every modified code file has been updated.
-- [ ] Documentation describes the actual logic in execution order.
-- [ ] `requirements.txt` has been reviewed and updated whenever the Python environment or dependencies changed.
-- [ ] Required environment versions and installation procedures are documented.
-- [ ] Relevant tests or verification commands have been run, and results are reported accurately.
-- [ ] No secrets, passwords, tokens, personal paths, or unrelated temporary files have been included.
-- [ ] The user has been informed of the changes, verification results, and known limitations.
-
----
-
-**Instruction precedence:** Explicit instructions from the user for the current task take priority over the general conventions in this document. If this file conflicts with a more specific `AGENTS.md` in a subdirectory, follow the more specific directory-level instructions unless doing so would violate an explicit user requirement.
+- [ ] 需求已完整实现，修改范围聚焦。
+- [ ] 已考虑输入校验、异常路径、资源释放、并发/重入和状态一致性。
+- [ ] 每个代码文件都有对应的 `interpret/` 文档，目录结构一致。
+- [ ] 功能性修改已正确递增补丁版本并更新 `UPDATE.md`。
+- [ ] 非功能性修改没有改变版本或新增更新条目。
+- [ ] 依赖和环境说明已同步。
+- [ ] 测试资产位于 `tests/asset/`，输出位于 `tests/output/`。
+- [ ] `build/` 中没有测试、截图或临时文件。
+- [ ] 相关测试和检查已实际运行。
+- [ ] AI 未执行任何 Git 暂存、提交、推送或历史改写操作。
+- [ ] 没有提交敏感信息或无关临时文件。
