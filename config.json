@@ -3,7 +3,7 @@
     "title": "雀魂麻將"
   },
   "application": {
-    "version": "1.0.0"
+    "version": "0.1.011"
   },
   "announcement": {
     "read": true
@@ -12,6 +12,7 @@
     "interval_ms": 200
   },
   "analysis": {
+    "validation_stable_frames": 3,
     "yakuman": {
       "draws_remaining": 18,
       "call_opportunity_weight": 0.35,
@@ -50,13 +51,19 @@
     "body_value_min": 145,
     "fallback_body_value_min": 120,
     "meld_minimum_fill": 0.3,
-    "classifier_backend": "template",
+    "classifier_backend": "hybrid",
+    "hybrid_max_tiles_per_frame": 3,
+    "hybrid_stable_frames": 2,
+    "hybrid_retry_seconds": 1.0,
+    "temporal_difference_threshold": 1.5,
+    "temporal_refresh_seconds": 0,
     "meld_match_score_threshold": 0.62,
     "sight_model_id": "krmin/mahjong_soul_vision",
     "sight_device": "auto",
     "sight_batch_size": 32,
     "sight_confidence_threshold": 0.35,
     "river_recover_missing_slots": true,
+    "river_stable_frames": 2,
     "region_overrides": {
       "river_self": {
         "rect": [
@@ -208,6 +215,9 @@
       }
     },
     "face_parameters": {
+      "surface_min_channel": 140,
+      "surface_max_chroma": 45,
+      "surface_min_fraction": 0.45,
       "background_percentile": 85,
       "minimum_background": 64,
       "minimum_crop_side": 8,
