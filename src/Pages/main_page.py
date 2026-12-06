@@ -14,13 +14,17 @@ from PySide6.QtWidgets import (
 
 if __package__ == "Pages":
     from Modules.analysis import AnalysisEngine
+    from Modules.analysis.yakuman import YakumanAdvisor
     from Modules.capture import CapturePipeline, capture_interval_ms
     from Modules.control import ControlAdapter
+    from Modules.control.hotkeys import GlobalHotkeys
     from Modules.vision import MahjongVision
 else:
     from ..Modules.analysis import AnalysisEngine
+    from ..Modules.analysis.yakuman import YakumanAdvisor
     from ..Modules.capture import CapturePipeline, capture_interval_ms
     from ..Modules.control import ControlAdapter
+    from ..Modules.control.hotkeys import GlobalHotkeys
     from ..Modules.vision import MahjongVision
 from .function_page import FunctionPage
 from .home_page import HomePage
@@ -28,7 +32,6 @@ from .more_page import MorePage
 from .setting_page import SettingPage
 from .widgets import (
     ART_DIR,
-    PROJECT_ROOT,
     THEME,
     VERSION,
     apply_tooltip_theme,
@@ -226,9 +229,7 @@ class MainWindow(QWidget):
         self.setStyleSheet(THEME)
         apply_tooltip_theme(QApplication.instance())
         self._background = QPixmap(str(ART_DIR / "background.png"))
-        icon_path = ART_DIR / "app-icon.png"
-        if not icon_path.is_file():
-            icon_path = PROJECT_ROOT / "docs" / "pictures" / "logo.png"
+        icon_path = ART_DIR / "icon.png"
         logo = QIcon(str(icon_path)) if icon_path.is_file() else icon("sakura", "#f59fb7", 40)
         self.setWindowIcon(logo)
 
@@ -264,6 +265,17 @@ class MainWindow(QWidget):
         self._hand_only = False
         self._functions = FunctionPage()
         self._settings = SettingPage()
+        self._control = ControlAdapter(settings=self._settings.control_preferences())
+        self._hotkeys = GlobalHotkeys(self)
+        self._hotkeys.activated.connect(self._set_mouse_enabled)
+        self._settings.shortcut_recording_changed.connect(self._on_shortcut_recording_changed)
+        self._settings.control_settings_apply = self._apply_control_settings
+        try:
+            self._apply_control_settings(self._settings.control_preferences())
+        except (OSError, ValueError) as error:
+            self._settings._feedback.setText(str(error))
+        self._functions.feature_toggled.connect(self._update_control_features)
+        self._update_control_features()
         self._host = PageHost((self._home, self._functions, self._settings, MorePage()))
         outer.addWidget(self._host, 1)
 
@@ -298,6 +310,7 @@ class MainWindow(QWidget):
     def _set_capture_target(self, target):
         if target == self._capture_target:
             return
+        self._control.set_target(target[0] if target else None)
 
         if self._capture_pipeline is not None:
             self._capture_pipeline.stop()
@@ -308,6 +321,7 @@ class MainWindow(QWidget):
 
     def _toggle_capture_pipeline(self, enabled):
         if not enabled:
+            self._control.disable()
             if self._capture_pipeline is not None:
                 self._capture_pipeline.stop()
                 self._capture_pipeline.wait()
@@ -329,12 +343,13 @@ class MainWindow(QWidget):
             interval_ms=capture_interval_ms(),
             vision_factory=MahjongVision,
             vision_regions=self._vision_regions(),
-            analysis=AnalysisEngine(),
-            control=ControlAdapter(),
+            analysis=AnalysisEngine(YakumanAdvisor(self._functions.yakuman_config())),
+            control=self._control,
         )
         self._capture_pipeline = pipeline
         pipeline.frame_processed.connect(self._on_capture_frame)
         pipeline.stage_error.connect(self._on_capture_error)
+        pipeline.capture_waiting.connect(lambda message: self._home.set_capture_info(0, 0, message))
         pipeline.finished.connect(self._on_capture_finished)
         pipeline.start()
         self._home.set_capture_running(True)
@@ -342,12 +357,50 @@ class MainWindow(QWidget):
             self.showMinimized()
 
     def _vision_regions(self):
-        return ("hand",) if self._hand_only else None
+        return ("hand", "draw") if self._hand_only else None
 
     def _on_capture_frame(self, update):
-        self._home.set_capture_info(update.capture_ms, update.vision_ms)
+        state = "鼠标控制已开启" if self._control.enabled else "鼠标控制已关闭"
+        control_status = getattr(update.control_result, "status", "")
+        self._home.set_capture_info(
+            update.capture_ms, update.vision_ms,
+            "\n".join(filter(None, (state, getattr(update.analysis_result, "status", ""), control_status))),
+        )
+
+    def _apply_control_settings(self, settings):
+        self._control.disable()
+        self._hotkeys.configure(settings.enable_key, settings.disable_key)
+        self._control.configure(settings)
+
+    def _set_mouse_enabled(self, enabled):
+        if self._settings.is_recording_shortcut():
+            return
+        if not enabled:
+            self._control.disable()
+            self._home.set_capture_info(0, 0, "鼠标控制已关闭")
+            return
+        if self._capture_pipeline is None or not self._capture_pipeline.isRunning():
+            self._home.set_capture_info(0, 0, "请先选择雀魂窗口并启动工具，再开启鼠标控制。")
+            return
+        self._update_control_features()
+        self._control.enable()
+        self._home.set_capture_info(0, 0, "鼠标控制已开启，请将雀魂置于前台。")
+
+    def _on_shortcut_recording_changed(self, recording):
+        if recording:
+            self._control.disable()
+        try:
+            self._hotkeys.set_suspended(recording)
+        except (OSError, ValueError) as error:
+            self._settings._feedback.setText(f"全局快捷键恢复失败，请重新保存设置：{error}")
+
+    def _update_control_features(self, *args):
+        self._control.set_decision_enabled(
+            self._functions.feature_enabled("decision") or self._functions.feature_enabled("riichi")
+        )
 
     def _on_capture_error(self, message):
+        self._control.disable()
         self._home.set_capture_error(message)
         if self._capture_pipeline is not None and not self._capture_pipeline.isRunning():
             self._capture_pipeline = None
@@ -372,6 +425,8 @@ class MainWindow(QWidget):
                 self._start_capture_pipeline()
 
     def closeEvent(self, event):
+        self._control.disable()
+        self._hotkeys.close()
         if self._capture_pipeline is not None:
             self._capture_pipeline.stop()
             self._capture_pipeline.wait()

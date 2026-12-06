@@ -1,4 +1,8 @@
-from PySide6.QtCore import Qt, Signal
+from dataclasses import replace
+import math
+from types import MappingProxyType
+
+from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -11,9 +15,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from Modules.analysis.yakuman import YAKUMAN_NAMES, load_yakuman_config
+if __package__ == "Pages":
+    from Modules.analysis.yakuman import YAKUMAN_NAMES, load_yakuman_config
+else:
+    from ..Modules.analysis.yakuman import YAKUMAN_NAMES, load_yakuman_config
 
 from .widgets import (
+    PROJECT_ROOT,
     RevealSlot,
     Toggle,
     button,
@@ -72,12 +80,21 @@ class _NoWheelSlider(QSlider):
     def wheelEvent(self, event):
         event.ignore()
 
+    def sizeHint(self):
+        hint = super().sizeHint()
+        hint.setWidth(360)
+        return hint
+
 
 class FunctionPage(QWidget):
     feature_toggled = Signal(str, bool)
 
-    def __init__(self):
+    def __init__(self, settings_path=None):
         super().__init__()
+        self._settings = QSettings(
+            str(settings_path if settings_path is not None else PROJECT_ROOT / "settings.ini"),
+            QSettings.Format.IniFormat,
+        )
         self.reveal_slots = []
         self._feature_enabled = {feature[0]: False for feature in FEATURES}
         self._feature_controls = {}
@@ -109,7 +126,7 @@ class FunctionPage(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         scroll.setStyleSheet(
@@ -119,6 +136,7 @@ class FunctionPage(QWidget):
             "QScrollBar::handle:vertical { background: #d7a3b2; min-height: 28px; "
             "border-radius: 4px; } "
             "QScrollBar::handle:vertical:hover { background: #c96f8d; } "
+            "QScrollBar::handle:vertical:disabled { background: transparent; } "
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { "
             "height: 0; background: transparent; border: none; } "
             "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { "
@@ -135,19 +153,85 @@ class FunctionPage(QWidget):
         grid = QWidget()
         grid.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         grid.setStyleSheet("background: transparent;")
-        self._grid = layout_for(grid, QGridLayout, spacing=9)
+        self._grid = layout_for(grid, QGridLayout, (2, 2, 14, 4), spacing=9)
         self._grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._grid.setColumnStretch(0, 1)
         self._grid.setColumnStretch(1, 1)
         scroll.setWidget(grid)
         self._scroll = scroll
+        scrollbar = scroll.verticalScrollBar()
+        scrollbar.setEnabled(False)
+        scrollbar.rangeChanged.connect(lambda low, high: scrollbar.setEnabled(high > low))
         content.addWidget(scroll, 1)
+        self._feedback = label("", "muted")
+        self._feedback.setWordWrap(True)
+        self._feedback.hide()
+        content.addWidget(self._feedback)
         layout.addWidget(body, 1)
 
         self._build_pages()
-        for key in self._feature_enabled:
-            self._apply_feature_lock(key)
+        self._restore_preferences()
+        for target_id, slider in self._yakuman_sliders.items():
+            slider.valueChanged.connect(
+                lambda value, target=target_id: self._save_preference(
+                    f"functions/yakuman/{target}", value,
+                )
+            )
         self._show_category(0)
+
+    def _restore_preferences(self):
+        invalid = []
+        for key in self._feature_enabled:
+            path = f"functions/enabled/{key}"
+            raw = self._settings.value(path, False)
+            if isinstance(raw, bool):
+                enabled = raw
+            elif isinstance(raw, str) and raw.lower() in ("true", "false"):
+                enabled = raw.lower() == "true"
+            else:
+                enabled = False
+                invalid.append(key)
+            self._feature_enabled[key] = enabled
+            for toggle in self._feature_controls[key]:
+                toggle.blockSignals(True)
+                toggle.setChecked(enabled)
+                toggle.blockSignals(False)
+            self._apply_feature_lock(key)
+            if not self._settings.contains(path):
+                self._settings.setValue(path, enabled)
+
+        for target_id, slider in self._yakuman_sliders.items():
+            path = f"functions/yakuman/{target_id}"
+            default = slider.value()
+            raw = self._settings.value(path, default)
+            try:
+                value = float(raw)
+                if isinstance(raw, bool) or not math.isfinite(value) or not value.is_integer() or not 0 <= value <= 100:
+                    raise ValueError("追求率必须为 0 到 100 的整数。")
+            except (TypeError, ValueError, OverflowError):
+                value = default
+                invalid.append(target_id)
+            slider.setValue(int(value))
+            if not self._settings.contains(path):
+                self._settings.setValue(path, int(value))
+
+        self._settings.sync()
+        if self._settings.status() != QSettings.Status.NoError:
+            self._show_save_error("功能配置无法读取或写入，请检查 settings.ini 的格式和权限。")
+        elif invalid:
+            self._show_save_error(f"功能配置无效，已使用默认值：{', '.join(invalid)}")
+
+    def _show_save_error(self, message):
+        self._feedback.setText(message)
+        self._feedback.show()
+
+    def _save_preference(self, path, value):
+        self._settings.setValue(path, value)
+        self._settings.sync()
+        if self._settings.status() != QSettings.Status.NoError:
+            self._show_save_error("功能配置保存失败，当前修改可能无法在重启后恢复，请检查 settings.ini 的权限。")
+        else:
+            self._feedback.hide()
 
     def _build_pages(self):
         for key, category, title, detail, icon, color in FEATURES:
@@ -248,7 +332,11 @@ class FunctionPage(QWidget):
         text = QVBoxLayout()
         text.setSpacing(text_spacing)
         text.addWidget(label(title, "cardTitle"))
-        text.addWidget(label(detail, "muted"))
+        description = label(detail, "muted")
+        description.setWordWrap(True)
+        description.setMinimumWidth(0)
+        description.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        text.addWidget(description)
         row.addLayout(text, 1)
         return RevealSlot(card), row, glyph
 
@@ -279,7 +367,9 @@ class FunctionPage(QWidget):
         slider.setRange(0, 100)
         slider.setSingleStep(1)
         slider.setPageStep(5)
-        slider.setFixedWidth(360)
+        slider.setMinimumWidth(160)
+        slider.setMaximumWidth(360)
+        slider.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         slider.setValue(round(self._yakuman_config.preference(target_id)))
         slider.setAccessibleName(f"{name}追求率")
         slider.setStyleSheet(
@@ -325,6 +415,7 @@ class FunctionPage(QWidget):
         finally:
             self._syncing = False
         self._apply_feature_lock(key)
+        self._save_preference(f"functions/enabled/{key}", bool(enabled))
         self.feature_toggled.emit(key, bool(enabled))
 
     def _apply_feature_lock(self, key):
@@ -383,6 +474,12 @@ class FunctionPage(QWidget):
             target_id: slider.value()
             for target_id, slider in self._yakuman_sliders.items()
         }
+
+    def yakuman_config(self):
+        return replace(
+            self._yakuman_config,
+            preferences_percent=MappingProxyType(self.yakuman_preferences()),
+        )
 
     def select_feature(self, key):
         if key in self._local_toggles:

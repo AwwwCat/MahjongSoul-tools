@@ -1,8 +1,20 @@
 from PySide6.QtCore import QUrl, Qt
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QMessageBox, QVBoxLayout, QWidget
 
-from .widgets import Artwork, PROJECT_ROOT, RevealSlot, VERSION, button, frame, heading, icon_label, label, layout_for
+from .widgets import (
+    ART_DIR,
+    Artwork,
+    PROJECT_ROOT,
+    RevealSlot,
+    VERSION,
+    button,
+    frame,
+    icon,
+    icon_label,
+    label,
+    layout_for,
+)
 
 
 PROJECT_URL = "https://github.com/AwwwCat/MahjongSoul-tools"
@@ -21,22 +33,46 @@ class MorePage(QWidget):
 
         about = frame("card")
         content = layout_for(about, QVBoxLayout, (24, 24, 24, 20), 18)
-        title = QWidget()
-        title_row = layout_for(title, QHBoxLayout, spacing=10)
-        title_row.addWidget(icon_label("sakura", "#ec7697", 36), 0, Qt.AlignmentFlag.AlignTop)
-        title_row.addWidget(heading("关于雀魂小工具箱", "为雀魂玩家准备的轻量工具箱"), 1)
-        content.addWidget(title)
-
-        for name, caption, value in (("info", "当前版本", f"v{VERSION}"), ("grid", "界面框架", "PySide6")):
-            row = QHBoxLayout()
-            row.setSpacing(9)
-            row.addWidget(icon_label(name, size=21))
-            key = label(caption, "muted")
-            key.setFixedWidth(74)
-            row.addWidget(key)
-            row.addWidget(label(value, "statusValue"))
-            row.addStretch()
-            content.addLayout(row)
+        hero = QWidget()
+        hero_layout = layout_for(hero, QVBoxLayout, spacing=7)
+        app_icon = label("")
+        app_icon.setFixedSize(160, 160)
+        app_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_path = ART_DIR / "icon.png"
+        if icon_path.is_file():
+            app_icon.setPixmap(
+                QPixmap(str(icon_path)).scaled(
+                    160,
+                    160,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+        else:
+            app_icon.setPixmap(
+                icon("sakura", "#ec7697", 96).pixmap(96, 96, 2)
+            )
+        hero_layout.addWidget(
+            app_icon,
+            0,
+            Qt.AlignmentFlag.AlignHCenter,
+        )
+        app_title = label("雀魂工具箱", "heading")
+        app_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_layout.addWidget(app_title)
+        tagline = label("为雀魂玩家准备的轻量工具箱", "subheading")
+        tagline.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_layout.addWidget(tagline)
+        version_row = QWidget()
+        version_layout = layout_for(version_row, QHBoxLayout, spacing=7)
+        version_layout.addStretch(1)
+        version_layout.addWidget(icon_label("info", size=20))
+        version_label = label(f"当前版本 v{VERSION}", "statusValue")
+        version_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        version_layout.addWidget(version_label)
+        version_layout.addStretch(1)
+        hero_layout.addWidget(version_row)
+        content.addWidget(hero)
 
         links = QWidget()
         grid = layout_for(links, QGridLayout, spacing=9)

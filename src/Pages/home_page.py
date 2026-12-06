@@ -232,9 +232,10 @@ class HomePage(QWidget):
         )
         self._capture_button.setEnabled(self._selected_window is not None)
 
-    def set_capture_info(self, capture_ms, vision_ms):
+    def set_capture_info(self, capture_ms, vision_ms, analysis_status=""):
         self._status_label.setToolTip(
             f"截图 {capture_ms:.1f} ms，视觉识别 {vision_ms:.1f} ms"
+            + (f"\n{analysis_status}" if analysis_status else "")
         )
 
     def set_capture_error(self, message):
