@@ -3,9 +3,12 @@ import os
 from pathlib import Path
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if __package__ == "Pages":
+    from runtime_paths import PROJECT_ROOT
+else:
+    from ..runtime_paths import PROJECT_ROOT
 CONFIG_PATH = PROJECT_ROOT / "config.json"
-DEFAULT_VERSION = "0.1.001"
+DEFAULT_VERSION = "0.2.0"
 
 
 def load_config():

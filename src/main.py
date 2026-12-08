@@ -48,6 +48,12 @@ def _show_announcement(window):
 
 
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--smoke-test":
+        if __package__:
+            from .smoke_test import run
+        else:
+            from smoke_test import run
+        return run(sys.argv[2])
     app = QApplication(sys.argv)
     apply_tooltip_theme(app)
     window = MainWindow()
@@ -57,4 +63,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     sys.exit(main())

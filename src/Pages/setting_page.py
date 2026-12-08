@@ -27,10 +27,12 @@ SECTIONS = (
     ("工具设置", "grid"),
     ("按键设置", "settings"),
     ("自动化设置", "spark"),
+    ("通知设置", "more"),
 )
 DEFAULTS = {
     "run_minimized": False,
     "hand_only": False,
+    "notifications/mouse_automation": True,
 }
 
 
@@ -231,6 +233,7 @@ class SettingPage(QWidget):
         self._forms.addWidget(self._tool_settings())
         self._forms.addWidget(self._key_settings())
         self._forms.addWidget(self._automation_settings())
+        self._forms.addWidget(self._notification_settings())
         self._section_buttons.idClicked.connect(self._change_section)
 
         footer = QHBoxLayout()
@@ -272,6 +275,21 @@ class SettingPage(QWidget):
             for key in ("run_minimized", "hand_only")
         )
 
+    def mouse_notifications_enabled(self):
+        return self._settings.value("notifications/mouse_automation", True, type=bool)
+
+    def _notification_settings(self):
+        section, rows = self._form("通知设置", "")
+        self._add_toggle(
+            rows,
+            "notifications/mouse_automation",
+            "鼠标自动化通知",
+            "开启或关闭鼠标控制时显示系统通知",
+            "more",
+        )
+        rows.addStretch()
+        return section
+
     def _basic_settings(self):
         section, rows = self._form("基础设置", "")
         self._add_toggle(
@@ -294,7 +312,7 @@ class SettingPage(QWidget):
             layout,
             "hand_only",
             "仅检测手牌",
-            "开启时只识别自己的手牌；关闭时识别全部可见牌区",
+            "牌河仅用于鸣牌，不影响切牌；自家手牌和副露须准确",
             "tile",
         )
         layout.addStretch()
@@ -471,7 +489,7 @@ class SettingPage(QWidget):
         )
         content = QWidget()
         layout = layout_for(content, QVBoxLayout, (0, 0, 6, 0), 8)
-        captions = {"基础设置": "常规选项", "工具设置": "识别范围", "按键设置": "全局快捷键", "自动化设置": "开局选项"}
+        captions = {"基础设置": "常规选项", "工具设置": "识别范围", "按键设置": "全局快捷键", "自动化设置": "开局选项", "通知设置": "系统通知"}
         layout.addWidget(self._section_title(captions[title]))
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)

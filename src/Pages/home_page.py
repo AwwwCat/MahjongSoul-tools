@@ -83,6 +83,10 @@ class HomePage(QWidget):
             self.reveal_slots.append(slot)
             row.addWidget(slot, 1)
         content.addWidget(cards, 1)
+        self._strategy_label = label("当前策略：等待启动工具", "statusValue")
+        self._strategy_label.setWordWrap(True)
+        self._strategy_label.setMinimumHeight(40)
+        content.addWidget(self._strategy_label)
         column.addWidget(panel, 1)
         column.addWidget(self._status_bar())
         layout.addWidget(right, 7)
@@ -231,6 +235,17 @@ class HomePage(QWidget):
             "停止截图和识别" if running else "启动截图和识别"
         )
         self._capture_button.setEnabled(self._selected_window is not None)
+        if not running:
+            self.set_strategy_info(None, "工具已停止")
+
+    def set_strategy_info(self, recommendation, status=""):
+        if recommendation is not None:
+            self._strategy_label.setText(recommendation.reason)
+            self._strategy_label.setToolTip(recommendation.reason)
+        elif status:
+            self._strategy_label.setToolTip(status)
+            if "结算" in status or "整局已结束" in status or "工具已停止" in status:
+                self._strategy_label.setText(f"当前策略：{status}")
 
     def set_capture_info(self, capture_ms, vision_ms, analysis_status=""):
         self._status_label.setToolTip(

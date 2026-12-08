@@ -1,6 +1,9 @@
+from dataclasses import replace
+from types import MappingProxyType
+
 from PySide6.QtCore import (
     QAbstractAnimation, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF, QPropertyAnimation,
-    QRectF, QSequentialAnimationGroup, QSize, Qt, Signal,
+    QRectF, QSequentialAnimationGroup, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
@@ -8,6 +11,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QGraphicsOpacityEffect,
     QHBoxLayout,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -275,6 +279,7 @@ class MainWindow(QWidget):
         except (OSError, ValueError) as error:
             self._settings._feedback.setText(str(error))
         self._functions.feature_toggled.connect(self._update_control_features)
+        self._functions.strategy_changed.connect(self._queue_analysis_update)
         self._update_control_features()
         self._host = PageHost((self._home, self._functions, self._settings, MorePage()))
         outer.addWidget(self._host, 1)
@@ -288,6 +293,42 @@ class MainWindow(QWidget):
         self._home.capture_requested.connect(self._toggle_capture_pipeline)
         self._settings.preferences_saved.connect(self._apply_preferences)
         self._apply_preferences(*self._settings.preferences())
+        self._setup_mouse_notifications()
+
+    def _setup_mouse_notifications(self):
+        self._notified_mouse_enabled = self._control.enabled
+        self._tray = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self._tray = QSystemTrayIcon(self.windowIcon(), self)
+            state = "鼠标控制已开启" if self._control.enabled else "鼠标控制已关闭"
+            self._tray.setToolTip(f"雀魂小工具箱 · {state}")
+            self._tray.activated.connect(self._on_tray_activated)
+            self._tray.show()
+        # Also observe cancellation inside the capture worker; tray APIs stay on the GUI thread.
+        self._notification_timer = QTimer(self)
+        self._notification_timer.setInterval(200)
+        self._notification_timer.timeout.connect(self._sync_mouse_notification)
+        self._notification_timer.start()
+
+    def _sync_mouse_notification(self):
+        enabled = self._control.enabled
+        if enabled == self._notified_mouse_enabled:
+            return
+        self._notified_mouse_enabled = enabled
+        if self._tray is None:
+            return
+        state = "鼠标控制已开启" if enabled else "鼠标控制已关闭"
+        self._tray.setToolTip(f"雀魂小工具箱 · {state}")
+        if not self._settings.mouse_notifications_enabled() or not QSystemTrayIcon.supportsMessages():
+            return
+        detail = "鼠标自动化已启用，请保持雀魂窗口在前台。" if enabled else "鼠标自动化已停止。"
+        self._tray.showMessage(state, detail, QSystemTrayIcon.MessageIcon.Information, 3000)
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
     def resizeEvent(self, event):
         self._home.resize_artwork_layer(event.size())
@@ -343,7 +384,7 @@ class MainWindow(QWidget):
             interval_ms=capture_interval_ms(),
             vision_factory=MahjongVision,
             vision_regions=self._vision_regions(),
-            analysis=AnalysisEngine(YakumanAdvisor(self._functions.yakuman_config())),
+            analysis=AnalysisEngine(YakumanAdvisor(self._analysis_config()),hand_only=self._hand_only),
             control=self._control,
         )
         self._capture_pipeline = pipeline
@@ -357,11 +398,13 @@ class MainWindow(QWidget):
             self.showMinimized()
 
     def _vision_regions(self):
-        return ("hand", "draw") if self._hand_only else None
+        return ("hand", "draw", "meld_self", "river_self", "river_right", "river_top", "river_left") if self._hand_only else None
 
     def _on_capture_frame(self, update):
         state = "鼠标控制已开启" if self._control.enabled else "鼠标控制已关闭"
         control_status = getattr(update.control_result, "status", "")
+        self._home.set_strategy_info(getattr(update.analysis_result, "recommendation", None),
+                                     control_status or getattr(update.analysis_result, "status", ""))
         self._home.set_capture_info(
             update.capture_ms, update.vision_ms,
             "\n".join(filter(None, (state, getattr(update.analysis_result, "status", ""), control_status))),
@@ -378,6 +421,7 @@ class MainWindow(QWidget):
         if not enabled:
             self._control.disable()
             self._home.set_capture_info(0, 0, "鼠标控制已关闭")
+            self._sync_mouse_notification()
             return
         if self._capture_pipeline is None or not self._capture_pipeline.isRunning():
             self._home.set_capture_info(0, 0, "请先选择雀魂窗口并启动工具，再开启鼠标控制。")
@@ -385,6 +429,7 @@ class MainWindow(QWidget):
         self._update_control_features()
         self._control.enable()
         self._home.set_capture_info(0, 0, "鼠标控制已开启，请将雀魂置于前台。")
+        self._sync_mouse_notification()
 
     def _on_shortcut_recording_changed(self, recording):
         if recording:
@@ -398,6 +443,16 @@ class MainWindow(QWidget):
         self._control.set_decision_enabled(
             self._functions.feature_enabled("decision") or self._functions.feature_enabled("riichi")
         )
+        if not args or args[0] in {"decision", "riichi"}:
+            self._queue_analysis_update()
+
+    def _analysis_config(self):
+        config = self._functions.yakuman_config()
+        return config if self._functions.feature_enabled("riichi") else replace(config, preferences_percent=MappingProxyType({}))
+
+    def _queue_analysis_update(self, *_):
+        if self._capture_pipeline is not None:
+            self._capture_pipeline.set_analysis(AnalysisEngine(YakumanAdvisor(self._analysis_config()), hand_only=self._hand_only))
 
     def _on_capture_error(self, message):
         self._control.disable()
@@ -425,6 +480,9 @@ class MainWindow(QWidget):
                 self._start_capture_pipeline()
 
     def closeEvent(self, event):
+        self._notification_timer.stop()
+        if self._tray is not None:
+            self._tray.hide()
         self._control.disable()
         self._hotkeys.close()
         if self._capture_pipeline is not None:

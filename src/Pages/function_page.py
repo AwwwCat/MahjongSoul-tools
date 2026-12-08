@@ -88,6 +88,7 @@ class _NoWheelSlider(QSlider):
 
 class FunctionPage(QWidget):
     feature_toggled = Signal(str, bool)
+    strategy_changed = Signal(object)
 
     def __init__(self, settings_path=None):
         super().__init__()
@@ -232,6 +233,8 @@ class FunctionPage(QWidget):
             self._show_save_error("功能配置保存失败，当前修改可能无法在重启后恢复，请检查 settings.ini 的权限。")
         else:
             self._feedback.hide()
+            if path.startswith("functions/yakuman/"):
+                self.strategy_changed.emit(self.yakuman_config())
 
     def _build_pages(self):
         for key, category, title, detail, icon, color in FEATURES:
