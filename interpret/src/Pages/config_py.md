@@ -1,5 +1,7 @@
 # config.py
 
+v0.2.0 路径适配：复用 runtime_paths 的项目根，源码模式读取项目目录，冻结程序读取 exe 旁的配置、模型和模板；不依赖当前工作目录或打包内部目录。
+
 ## 1. File Responsibility
 
 为 GUI 和主入口读取根目录 `config.json`，并提供版本、公告状态和窗口标题的读取/原子写入函数。
@@ -17,7 +19,7 @@
 
 ## 4. Important Classes, Functions, and Variables
 
-`PROJECT_ROOT`/`CONFIG_PATH` 定位配置；`DEFAULT_VERSION` 是版本回退。写入函数避免半截 JSON。
+`PROJECT_ROOT`/`CONFIG_PATH` 定位配置；`DEFAULT_VERSION` 是 `0.1.001` 版本回退，与 `config.json` 的当前版本和三位补丁号格式保持一致。写入函数避免半截 JSON。
 
 ## 5. Call Relationships
 

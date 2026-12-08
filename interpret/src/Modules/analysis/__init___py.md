@@ -1,29 +1,41 @@
 # __init__.py
 
-## 1. File Responsibility
+## 1. 文件职责
 
-本文件是分析阶段的公开入口，把视觉识别结果转换为役满倾向的当前切牌。`AnalysisResult.recommendation` 保存一个 `YakumanRecommendation`，其中 `discard_tile` 是最终要打的牌。
+本文件是分析阶段的公开入口，先校验完整可见牌和连续稳定状态，再计算役满倾向的当前切牌。不能确认时不提供推荐。
 
-## 2. Dependencies and Inputs
+## 2. 依赖与输入
 
-文件直接使用 `requirements.txt` 安装的 `mahjong==2.3.0` 依赖，不再注册本地 `include` 路径。随后初始化 `YakumanAdvisor`，配置从根目录 `config.json` 的 `analysis.yakuman` 读取。`analyze()` 接收当前视觉模块的 `VisionResult` 或结构兼容对象。
+依赖推荐器、`validation.py` 和 mahjong。役满配置来自 `analysis.yakuman`，确认帧数来自根配置 `analysis.validation_stable_frames`。构造时可注入推荐器与 `stable_frames`，`analyze()` 接收 `VisionResult` 或结构兼容对象。
 
-## 3. Execution and Processing Flow
+## 3. 执行流程
 
 1. 导入分析模块时加载已安装的役满推荐包。
 2. `AnalysisEngine` 初始化时加载一次役满配置并创建推荐器。
-3. 采集管线每帧调用 `analyze(vision_result)`。
-4. 推荐器读取己方手牌、摸牌、副露和可见牌，估算各切牌下的役满追求分。
-5. 返回 `AnalysisResult`，原视觉结果保持不修改，最终切牌位于 `recommendation.discard_tile`。
+3. 每帧由 validate_position 检查未知牌、几何完整性、副露、精确手牌张数及四张上限。默认完整模式要求十个区域；构造 hand_only=True 时只要求 hand/draw/meld_self，visible 为空，不把缺少旁家信息伪装成完整局面。
+4. 校验失败立即 `reset()`，返回 `recommendation=None`、`decision_ready=False` 与中文等待原因，不保留旧建议供执行。
+5. 相同牌面 key 连续达到默认三帧后才计算；变化时重新确认。5 FPS 下至少等待约 400 ms，不含实际识别耗时。
+6. 新确认的 key 调用推荐器数字接口，输出牌必须属于当前暗手。相同 key 后续帧复用推荐，不重复计算。
+7. 返回 `AnalysisResult`：`decision_ready` 表示结构和稳定检查已通过，`decision_updated` 仅新计算时为真，`status` 给出等待或建议原因。已和牌时可通过输入检查但没有切牌。
+8. `_draw_budget` 在自家牌河几何完整、slot 合法且连续时，用配置自摸上限减去可确认的自家弃牌数，最低为零；只看格子，不依赖历史牌名。未知、遮挡或非法格子时返回 None 沿用配置，不阻塞自家牌模式。预算参与推荐缓存 key，但不重置自家牌三帧确认，避免历史牌河抖动导致一直等待。这是巡目上限近似，不是读取真实牌墙。
+9. `evaluate_call(vision_result, kind, offered_tile)` 复用对应模式下自家校验：吃碰、明杠为待摸牌，暗杠/加杠为待切牌。杠交给 evaluate_kan，其他比较鸣牌前后主目标收益；完整模式来牌已在 visible，仅自家模式不加历史牌。多选吃或普通五/赤五多选仍拒绝。返回 `(是否接受, 原因)`，不发送鼠标。
 
-## 4. Important Classes, Functions, and Variables
+`_active_target` 保存最近推荐的主目标，下一次计算经 preferred_target 传回；普通 reset 只清空稳定与建议缓存，等待摸牌不会丢掉目标。`reset_target` 同时清空目标，管线在明确大厅动作或结算帧使用，普通场景等待不重置路线。主页直接显示推荐原因。
 
-`AnalysisResult` 是不可变结果容器，并提供 `discard_tile` 与 `discard_label` 便捷属性，直接返回最终切牌。`AnalysisEngine._advisor` 复用同一个配置对象，避免每帧重新读取 JSON。
+`_stabilize_target` 检查主要显示目标持有回合与候选连续回合，默认 3/2。multi_route 下 allow_target_switch=False 只能稳定显示标签，实际综合切牌与综合 score 不变；提示明确说明仍考虑全部路线。只有 focused 对照模式会重新按原目标选切牌。原显示目标在副露下不再可能时立即更新。
 
-## 5. Call Relationships
+回合计数使用排序后的自家暗手和固定副露，不使用历史牌河标签、预算或全帧次数。只有合法十三张等待形态（扣除副露组数）才分隔同手牌的下一回合；未知/动画帧仅重置稳定缓存，不计新回合。同一待切手牌的多帧或预算更新不累计换线次数。reset_target 同时清空候选、计数与手牌基线；普通成型但尚无和牌按钮不会清空本局目标。
 
-`capture/pipeline.py` 调用 `AnalysisEngine.analyze()`，并把结果作为 `PipelineUpdate.analysis_result` 发送给上层。`control` 阶段仍可按现有接口读取该结果；界面若需显示建议，应读取 `analysis_result.recommendation.discard_display` 或 `discard_label`。
+## 4. 重要类、函数与变量
 
-## 6. Notes and Constraints
+`strategy_state` 属性返回独立字典，含已确认目标、已持有自己回合、最低持有回合、候选目标、连续候选回合及要求确认回合，供日志解释使用。日志不直接读取或修改引擎内部变量，修改返回字典不会影响策略。
 
-配置错误会在分析引擎创建时暴露，而单帧视觉缺牌会返回无推荐的 `AnalysisResult`，避免持续中断采集。分析需要摸牌后的 `3n+2` 张暗手牌；仅采集十三张手牌时不会猜测切牌。运行环境必须安装 `mahjong==2.3.0`，否则模块导入失败。
+`AnalysisResult` 的 `discard_tile` 与 `discard_label` 在未确认时安全返回 None。`_pending_key`、`_stable_count` 记录连续确认，`_accepted_key`、`_recommendation` 记录已计算状态。`reset()` 可由管线在采集/视觉异常后调用，清空建议并重新等待。
+
+## 5. 调用关系
+
+采集管线每帧调用本模块，已确认切牌可交给控制器；真实控制器会自行校验开关、截图与去重，必要时等待冷却后重试。主窗口把 status 放入悬停提示。调用方须先检查 recommendation 是否为 None。
+
+## 6. 约束与边界
+
+配置错误在初始化时报错，单帧不可信输入返回等待。仅手牌模式可提供基础自动切牌建议，状态前缀“仅按自家牌分析”，概率估算不含旁家信息，也不提供完整防守判断；自家三牌区校验与连续确认不放宽。输入仍须符合 `14 - 3 × 自家副露组数` 的待切牌形态，尚无独立回合指示检测。规则通过不证明视觉零误认。运行环境必须安装 mahjong。

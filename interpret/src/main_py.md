@@ -1,5 +1,7 @@
 # main.py
 
+v0.2.0 启动时识别 --smoke-test 输出JSON，转入离线运行包检查，不进入公告与正常采集；普通启动不变。可执行入口先调用 multiprocessing.freeze_support，避免冻结程序的多进程初始化递归启动界面。
+
 ## 1. File Responsibility
 
 应用启动入口。负责创建 Qt 应用、主窗口和首次使用公告，并根据脚本导入方式选择相对或绝对 Pages 导入路径。

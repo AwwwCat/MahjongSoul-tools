@@ -1,25 +1,44 @@
 # __init__.py
 
-## 1. File Responsibility
+## 1. 职责
 
-控制阶段接口，定义控制结果并预留后续输入注入能力。
+控制阶段入口，管理显式启停、目标窗口、自动开局、已确认建议的鼠标执行和重复动作抑制。
 
-## 2. Dependencies and Inputs
+## 2. 依赖与输入
 
-仅依赖 `dataclasses`；`ControlAdapter.execute()` 接收分析结果但当前不读取。
+依赖 ControlSettings、MouseController、时间函数和可选 AutoStart。process_frame 接收 CapturedFrame，execute 接收 AnalysisResult，使用已确认的截图坐标而不是固定屏幕坐标。
 
-## 3. Execution and Processing Flow
+## 3. 执行流程
 
-采集管线调用 `execute()`，适配器立即返回 `ControlResult(performed=False, action=None)`，不产生外部输入。
+1. 初始化不启用鼠标，也不启用自动决策。enable/disable 由全局键触发，configure/set_target 会先停止动作。启用后的首张有效截图先把鼠标移到牌桌空白处，避免残留悬停使同名牌染蓝。
+2. process_frame 保存最新截图。observe_vision 已确认至少八张有牌名的手牌/摸牌后设置 _table_active，对局中直接跳过昂贵的大厅模板扫描；连续三帧不足八张时恢复大厅检测，更换目标清空状态。该标志仅决定是否扫描大厅，不替代切牌校验。启用自动开局后，其余帧调用 AutoStart.plan；只有新鲜截图、动作间隔满足且视觉按钮稳定时才移动、点击或滚动，成功后 committed。开启 `lobby_no_interval` 仅取消大厅动作冷却，鼠标原参数和牌桌间隔不变。
+3. LobbyAction.handled 为真时管线跳过当前大厅帧的牌面分析。游戏帧经 observe_vision 重置开局状态，并在手牌离开待切牌形态时清除旧动作标记。process_reactions 在切牌分析前检测碰提示；默认完整模式由完整牌河新增一张记录来牌，hand_only 模式使用 RiverOfferTracker，只确认新出现且连续两帧一致的最后一格，历史未知牌不阻塞。按钮连续两帧稳定后响应，未确认牌面仅允许跳过；允许碰还要求合法待摸牌自家局面、来牌新鲜、手牌仍等于最近切牌后的预期，以及最高权重目标明确接受该碰。仅自家牌模式不检查其他牌河和副露，但会校验自家牌加当前来牌的四张上限。
+4. execute 要求鼠标、功能开关均启用、建议可信、目标一致、截图不超过两秒。按推荐 34 格式牌号查找实际手牌，五优先选普通牌保留赤五。
+5. 用手牌/摸牌标签顺序去重，不以轻微坐标抖动作为新动作；同一已发送切牌等待视觉变化，不连点。移动过程仍传入截图有效期 guard。切牌后把所切牌框传入 _park_mouse，先尝试沿该牌 x 坐标向上移开，再在附近横向随机，受阻时扩大到桌面空白区域；进入对局或首次开启时没有来源牌框，直接选随机空白点。保持原鼠标曲线、速度和取消检查，只移动不点击。
+6. 返回 ControlResult：performed 仅表示已经发送鼠标操作，不等于游戏已确认；action 保存动作信息，status 供界面提示，handled 区分大厅/响应帧。响应后等待按钮消失，连续两帧无提示才复位；两秒不响应最多再试一次，仍失败抛错暂停，禁止无限连点。
 
-## 4. Important Classes, Functions, and Variables
+## 4. 重要接口与变量
 
-`ControlResult` 表示是否执行及动作；`ControlAdapter` 是控制阶段边界。
+鸣牌回调执行时收集每个已实际评估的 kind、accepted、reason，放在 action.evaluations 列表中，供策略日志逐项解释为什么拒绝杠/碰/吃。仍只调用原分析回调一次，优先级、收益比较和鼠标执行行为不变；尚未进入评估的选项不编造理由。
 
-## 5. Call Relationships
+retry_decision 允许管线在操作间隔未到时，后续已确认帧继续尝试；_acted_key 防止已发送动作重复执行。_frame 是当前捕获上下文，_last_action 使用单调时钟。自动开局和切牌共用鼠标取消事件；默认共用动作间隔，仅显式开启大厅取消操作间隔才豁免大厅动作。补电脑也走正常规划、时效和窗口检查。
 
-`CapturePipeline` 调用本模块；未来实现可从 `analysis_result.recommendation.discard_tile` 获取建议。
+鸣牌稳定键包含 pon、cancel、chi、kan、win 五个按钮坐标。和按钮确认后优先执行，不要求拿不完整的牌河猜和牌；吃碰仍须确认自家牌与当前来牌。set_call_evaluator 注入分析回调，以实际鸣牌后最优切牌收益决定碰或唯一吃组合；杠交给分析确认唯一暗杠、加杠或明杠。暗杠/加杠校验待切牌手牌，明杠仍要求当前来牌。返回动作含 offered_tile，点击后等待副露和补牌视觉变化，不提前认为成功。
 
-## 6. Notes and Constraints
+`set_hand_only(bool)` 由管线按分析模式同步，切换时清空旧来牌、推荐、预期手牌及鸣牌去重状态；更换目标同时丢弃 RiverOfferTracker，避免跨窗口沿用牌河基线。
 
-当前控制注入被明确禁用，避免自动操作真实游戏窗口。接入前需增加用户授权、平台适配和失败回滚。
+仅自家模式在新视觉结果包含 offered_tile 字段时，只接受完整已知且来自三家牌河的当前高亮牌；不存在/未知时清空来牌，不用其他旧格子兜底。鸣牌按钮已稳定但高亮牌暂未确认时最多给 0.75 秒等待；仍未知则跳过，和/自摸不等待此流程。没有新字段的旧注入结果仍使用 RiverOfferTracker。
+
+`rng` 可注入 Random 用于验证停车落点。_park_mouse 在客户区高度约 55%～65% 的桌面带取样，排除视觉配置中四家牌河的整个范围及边缘余量，另避开当前已检测牌和待稳定牌框。落点框随分辨率缩放；此带高于鸣牌按钮底座并避开手牌。最多尝试 64 次，未找到安全空白就跳过移开，不退回固定坐标，不改变动作间隔。
+
+## 5. 调用关系
+
+MainWindow 持有共享控制器并连接按键、设置、功能和目标窗口；CapturePipeline 调用 process_frame、observe_vision 和 execute。鼠标坐标转换与路径执行由 window.py/mouse.py 完成。
+
+## 6. 约束与边界
+
+仅显式开启后执行。三人设置仅支持开局，视觉三人布局未适配前不自动切牌。已接入碰、唯一吃组合、唯一杠和游戏“和”按钮；多选吃/杠、赤五选择、立直和独立回合检测仍未完善。规则通过不证明视觉真值。所有鼠标异常由管线取消控制并报告，需重新开启。
+
+## 结算先行
+
+`process_frame` 在停车、大厅和牌桌快路径之前调用 `_process_settlement`。严格识别结算标题与右下按钮，稳定后仅鼠标启用、窗口一致、截图新鲜才点击。小局不依赖 auto_start 或自动决策开关，整局必须 auto_start=True。处理结算时清空牌桌标记、预期暗手与来牌；返回 action.type=settlement 供管线清空当前主目标。发送后两秒内不重复，持续显示最多再试一次并明确等待。切换目标或再次显式开启会复位阶段；缺模型的原因由匹配器提供。
