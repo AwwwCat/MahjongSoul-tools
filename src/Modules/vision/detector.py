@@ -1,16 +1,21 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic
 
 import cv2
 import numpy as np
 
-from .templates import DEFAULT_SKIN, TILE_SKINS, TEMPLATE_ROOT, TileTemplateBank
+from .templates import DEFAULT_SKIN, TILE_SKINS, TEMPLATE_ROOT, TileTemplateBank, face_surface_mask, normalize_face
+from .config import VISION_CONFIG
+from .temporal import TileHistory
+from .backs import TileBackReference
 
 
-REFERENCE_SIZE = (1366, 768)
-ASPECT_TOLERANCE = 0.01
-BODY_SATURATION_MAX = 100
-BODY_VALUE_MIN = 145
+REFERENCE_SIZE = tuple(VISION_CONFIG["reference_size"])
+ASPECT_TOLERANCE = VISION_CONFIG["aspect_tolerance"]
+BODY_SATURATION_MAX = VISION_CONFIG["body_saturation_max"]
+BODY_VALUE_MIN = VISION_CONFIG["body_value_min"]
+FALLBACK_BODY_VALUE_MIN = VISION_CONFIG["fallback_body_value_min"]
 
 # Normalized client regions calibrated against the sample Steam table layout.
 # Rotated river crops are turned upright before tile detection and matching.
@@ -110,7 +115,7 @@ REGIONS = {
         "rotation": 0,
         "min_size": (15, 20),
         "max_size": (90, 100),
-        "minimum_fill": 0.65,
+        "minimum_fill": VISION_CONFIG["meld_minimum_fill"],
     },
     "meld_right": {
         "kind": "meld",
@@ -118,7 +123,7 @@ REGIONS = {
         "rotation": 270,
         "min_size": (15, 20),
         "max_size": (90, 100),
-        "minimum_fill": 0.65,
+        "minimum_fill": VISION_CONFIG["meld_minimum_fill"],
     },
     "meld_top": {
         "kind": "meld",
@@ -126,7 +131,7 @@ REGIONS = {
         "rotation": 180,
         "min_size": (15, 16),
         "max_size": (90, 100),
-        "minimum_fill": 0.65,
+        "minimum_fill": VISION_CONFIG["meld_minimum_fill"],
     },
     "meld_left": {
         "kind": "meld",
@@ -134,9 +139,21 @@ REGIONS = {
         "rotation": 90,
         "min_size": (15, 20),
         "max_size": (90, 100),
-        "minimum_fill": 0.65,
+        "minimum_fill": VISION_CONFIG["meld_minimum_fill"],
     },
 }
+
+for _region_name, _region_override in VISION_CONFIG["region_overrides"].items():
+    if _region_name not in REGIONS or not isinstance(_region_override, dict):
+        raise ValueError(f"config.json 中存在无效的视觉区域配置：{_region_name}")
+    for _key, _value in _region_override.items():
+        if _key == "grid" and isinstance(_value, dict):
+            REGIONS[_region_name]["grid"] = {
+                **REGIONS[_region_name].get("grid", {}),
+                **_value,
+            }
+        else:
+            REGIONS[_region_name][_key] = _value
 
 
 class VisionError(ValueError):
@@ -149,6 +166,7 @@ class VisionResult:
     reference_scale: tuple[float, float]
     regions: dict
     template_bank: dict
+    offered_tile: dict | None = None
 
     @property
     def tile_count(self):
@@ -162,7 +180,25 @@ class VisionResult:
             "score_kind": "geometric_evidence_not_probability",
             "template_bank": self.template_bank,
             "regions": self.regions,
+            "offered_tile": self.offered_tile,
         }
+
+
+def _highlighted_offer(reference):
+    hsv = cv2.cvtColor(reference, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (125, 80, 180), (170, 255, 255))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    candidates = []
+    for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, width, height = cv2.boundingRect(contour)
+        if not (25 < width < 150 and 25 < height < 120 and cv2.contourArea(contour) >= 100):
+            continue
+        for seat in ("river_right", "river_top", "river_left"):
+            rx, ry, rw, rh = REGIONS[seat]["rect"]
+            if (rx*reference.shape[1] < x+width/2 < (rx+rw)*reference.shape[1]
+                    and ry*reference.shape[0] < y+height/2 < (ry+rh)*reference.shape[0]):
+                candidates.append((seat, (x, y, width, height)))
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def read_image(path: str | Path) -> np.ndarray:
@@ -239,12 +275,16 @@ def _unrotate_box(box, crop_size, degrees):
     return x, y, width, height
 
 
-def _body_mask(image: np.ndarray):
+def _body_mask(
+    image: np.ndarray,
+    saturation_max: int = BODY_SATURATION_MAX,
+    value_min: int = BODY_VALUE_MIN,
+):
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     mask = cv2.inRange(
         hsv,
-        np.array((0, 0, BODY_VALUE_MIN), dtype=np.uint8),
-        np.array((179, BODY_SATURATION_MAX, 255), dtype=np.uint8),
+        np.array((0, 0, value_min), dtype=np.uint8),
+        np.array((179, saturation_max, 255), dtype=np.uint8),
     )
     return cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), dtype=np.uint8))
 
@@ -277,51 +317,194 @@ def _tile_from_box(region, box, confidence, origin=(0, 0), degrees=0, crop_size=
 
 def _hand_tiles(image, base_rect, config):
     crop, origin = _extract_region(image, base_rect)
-    mask = _body_mask(crop)
+    lift = min(40, origin[1])
+    mask = _body_mask(image[origin[1]-lift:origin[1]+crop.shape[0], origin[0]:origin[0]+crop.shape[1]])
     height, width = crop.shape[:2]
     boxes = []
     for slot_index, box in enumerate(config["slots"]):
         x, y, tile_width, tile_height = box
         if x + tile_width > width or y + tile_height > height:
             continue
-        patch = mask[y:y+tile_height, x:x+tile_width]
-        fill = float(np.mean(patch > 0))
-        band_scores = [
-            float(np.mean(patch[round(start * tile_height):round(end * tile_height)] > 0))
-            for start, end in config["presence_bands"]
-        ]
-        if fill < config["minimum_fill"] or min(band_scores) < 0.45:
+        candidates = []
+        for offset in range(lift+1):
+            patch = mask[y+lift-offset:y+lift-offset+tile_height, x:x+tile_width]
+            fill = float(np.mean(patch > 0))
+            bands = [float(np.mean(patch[round(start*tile_height):round(end*tile_height)] > 0)) for start, end in config["presence_bands"]]
+            if fill >= config["minimum_fill"] and min(bands) >= 0.45:
+                candidates.append((min(fill, *bands), offset))
+                if offset == 0:
+                    break
+        if not candidates:
             continue
-        confidence = min(fill, *band_scores)
-        boxes.append(_tile_from_box("hand", box, confidence, origin))
+        confidence, offset = max(candidates)
+        boxes.append(_tile_from_box("hand", (x, y-offset, tile_width, tile_height), confidence, origin))
         boxes[-1]["slot"] = slot_index
     return boxes
 
 
-def _contour_tiles(image, name, config, origin, degrees, original_crop_size):
-    mask = _body_mask(image)
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+def _grid_slot(box, grid):
+    x, y, width, height = box
+    point = np.array((x + width / 2, y + height / 2), dtype=np.float64)
+    origin = np.asarray(grid["origin"], dtype=np.float64)
+    basis = np.column_stack(grid["basis"])
+    try:
+        column, row = np.rint(np.linalg.solve(basis, point - origin)).astype(int)
+    except np.linalg.LinAlgError:
+        return None, float("inf")
+    residual = np.max(np.abs(point - origin - basis @ np.array((column, row))))
+    return (int(row), int(column)), float(residual)
+
+
+def _recover_river_slots(boxes, grid, region_name, image, diagnostics=None):
+    if not boxes:
+        return boxes
+    slots = {}
+    columns, rows = grid["columns"], grid["rows"]
+    for tile in boxes:
+        slot, residual = _grid_slot(tile["bbox"], grid)
+        if (
+            slot is not None and residual <= grid["tolerance"]
+            and 0 <= slot[0] < rows and 0 <= slot[1] < columns
+        ):
+            tile["slot"] = slot
+            previous = slots.get(slot)
+            if previous is None or tile["shape_score"] > previous["shape_score"]:
+                slots[slot] = tile
+    if not slots:
+        return []
+
+    last_index = max(row * columns + column for row, column in slots)
+    widths = [tile["bbox"][2] for tile in slots.values()]
+    heights = [tile["bbox"][3] for tile in slots.values()]
+    tile_width, tile_height = int(np.median(widths)), int(np.median(heights))
+    origin = np.asarray(grid["origin"], dtype=np.float64)
+    basis = np.column_stack(grid["basis"])
+    recovered = []
+    for index in range(last_index + 1):
+        row, column = divmod(index, columns)
+        if (row, column) in slots:
+            recovered.append(slots[row, column])
+            continue
+        if not VISION_CONFIG["river_recover_missing_slots"]:
+            if diagnostics is not None:
+                diagnostics["incomplete"] = True
+            break
+        center = origin + basis @ np.array((column, row), dtype=np.float64)
+        box = [
+            int(round(center[0] - tile_width / 2)),
+            int(round(center[1] - tile_height / 2)),
+            tile_width, tile_height,
+        ]
+        x, y, width, height = box
+        if x < 0 or y < 0 or x + width > image.shape[1] or y + height > image.shape[0]:
+            if diagnostics is not None:
+                diagnostics["incomplete"] = True
+            break
+        fill = float(face_surface_mask(image[y:y+height, x:x+width]).mean())
+        if fill < VISION_CONFIG["face_parameters"]["surface_min_fraction"]:
+            if diagnostics is not None:
+                diagnostics["incomplete"] = True
+            break
+        recovered.append({
+            "region": region_name,
+            "bbox": box,
+            "shape_score": round(fill, 4),
+            "label": None,
+            "template_score": None,
+            "slot": (row, column),
+            "recovered_from_grid": True,
+        })
+    return sorted(recovered, key=lambda item: item["slot"])
+
+
+def _split_grid_contour(box, grid):
+    x, y, width, height = box
+    column_pitch = float(np.linalg.norm(grid["basis"][0]))
+    row_pitch = float(np.linalg.norm(grid["basis"][1]))
+    columns = max(1, int(round(width / column_pitch))) if width >= 1.6 * column_pitch else 1
+    rows = max(1, int(round(height / row_pitch))) if height >= 1.6 * row_pitch else 1
+    if columns == rows == 1:
+        return [box]
+    pieces = []
+    for row in range(rows):
+        top, bottom = round(y + row * height / rows), round(y + (row + 1) * height / rows)
+        for column in range(columns):
+            left, right = round(x + column * width / columns), round(x + (column + 1) * width / columns)
+            pieces.append((left, top, right - left, bottom - top))
+    return pieces
+
+
+def _contour_tiles(image, name, config, origin, degrees, original_crop_size, diagnostics=None):
     minimum_width, minimum_height = config["min_size"]
     maximum_width, maximum_height = config["max_size"]
+    candidates = {}
+    thresholds = [BODY_VALUE_MIN]
+    if config["kind"] == "meld":
+        thresholds.append(FALLBACK_BODY_VALUE_MIN)
+    for value_min in thresholds:
+        if config["kind"] == "river":
+            mask = face_surface_mask(image).astype(np.uint8) * 255
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), dtype=np.uint8))
+        else:
+            mask = _body_mask(image, value_min=value_min)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            area = cv2.contourArea(contour)
+            contour_box = cv2.boundingRect(contour)
+            x, y, width, height = contour_box
+            if config["kind"] == "river" and height > 1.6 * np.linalg.norm(config["grid"]["basis"][1]):
+                row_pitch = np.linalg.norm(config["grid"]["basis"][1])
+                column_pitch = np.linalg.norm(config["grid"]["basis"][0])
+                rows = max(1, round(height/row_pitch))
+                separated = width <= 1.5*column_pitch and rows >= 2
+                for row in range(1, rows):
+                    boundary = round(y+row*height/rows)
+                    gutters = mask[max(y,boundary-3):min(y+height,boundary+4), x:x+width]
+                    separated = separated and bool(gutters.size) and float((gutters > 0).mean(axis=1).min()) < .45
+                if not separated:
+                    if diagnostics is not None:
+                        diagnostics["obstructed"] = True
+                    continue
+            pieces = (
+                _split_grid_contour(contour_box, config["grid"])
+                if "grid" in config else [contour_box]
+            )
+            for x, y, width, height in pieces:
+                if not minimum_width <= width <= maximum_width or not minimum_height <= height <= maximum_height:
+                    continue
+                aspect = width / height
+                if not 0.35 <= aspect <= (2.2 if config["kind"] == "meld" else 1.4):
+                    continue
+                if name == "meld_self" and width*height < 1000:
+                    continue
+                minimum_fill = config["minimum_fill"]
+                if config["kind"] == "river":
+                    fill = float((mask[y:y+height, x:x+width] > 0).mean())
+                    minimum_fill = max(minimum_fill, VISION_CONFIG["face_parameters"]["surface_min_fraction"])
+                else:
+                    fill = min(1.0, area / max(1, width * height))
+                if fill < minimum_fill:
+                    continue
+                box = (x, y, width, height)
+                if "grid" in config and not _aligned_to_grid(box, config["grid"]):
+                    continue
+                key = tuple(box)
+                candidates[key] = max(fill, candidates.get(key, 0.0))
+        if candidates:
+            break
+    local_boxes = [
+        {"bbox": list(box), "shape_score": fill}
+        for box, fill in candidates.items()
+    ]
+    if "grid" in config and config["kind"] == "river":
+        local_boxes = _recover_river_slots(local_boxes, config["grid"], name, image, diagnostics)
     boxes = []
-    for contour in contours:
-        x, y, width, height = cv2.boundingRect(contour)
-        if not minimum_width <= width <= maximum_width:
-            continue
-        if not minimum_height <= height <= maximum_height:
-            continue
-        aspect = width / height
-        if not 0.35 <= aspect <= 1.4:
-            continue
-        fill = cv2.contourArea(contour) / (width * height)
-        if fill < config["minimum_fill"]:
-            continue
-        if "grid" in config and not _aligned_to_grid((x, y, width, height), config["grid"]):
-            continue
-        box = _tile_from_box(
-            name, (x, y, width, height), fill, origin,
-            degrees, original_crop_size,
-        )
+    for item in local_boxes:
+        box = _tile_from_box(name, item["bbox"], item["shape_score"], origin, degrees, original_crop_size)
+        if "slot" in item:
+            box["slot"] = item["slot"]
+        if item.get("recovered_from_grid"):
+            box["recovered_from_grid"] = True
         boxes.append(box)
     if name == "dora":
         boxes = _merge_overlapping(boxes)
@@ -354,15 +537,10 @@ def _merge_overlapping(boxes):
 
 
 def _aligned_to_grid(box, grid):
-    x, y, width, height = box
-    point = np.array((x + width / 2, y + height / 2), dtype=np.float64)
-    origin = np.asarray(grid["origin"], dtype=np.float64)
-    basis = np.column_stack(grid["basis"])
-    try:
-        column, row = np.rint(np.linalg.solve(basis, point - origin)).astype(int)
-    except np.linalg.LinAlgError:
+    slot, residual = _grid_slot(box, grid)
+    if slot is None:
         return False
-    residual = np.max(np.abs(point - origin - basis @ np.array((column, row))))
+    row, column = slot
     return (
         residual <= grid["tolerance"]
         and 0 <= row < grid["rows"]
@@ -371,11 +549,7 @@ def _aligned_to_grid(box, grid):
 
 
 class MahjongVision:
-    """Detect Mahjong Soul tile bodies in normalized table regions.
-
-    This stage detects geometry only. It labels faces only when a compatible,
-    user-supplied screenshot template exists for the detected tile.
-    """
+    """Detect tile geometry, then classify cropped faces with the configured backend."""
 
     def __init__(self, template_dir: str | Path | None = None, *, skin: str = DEFAULT_SKIN):
         if skin not in TILE_SKINS:
@@ -384,28 +558,134 @@ class MahjongVision:
         self.skin = skin
         directory = Path(template_dir) if template_dir is not None else TEMPLATE_ROOT / skin
         self.template_bank = TileTemplateBank(directory)
+        backend = VISION_CONFIG["classifier_backend"]
+        self.backend = backend
+        self._history = TileHistory(
+            VISION_CONFIG["temporal_difference_threshold"],
+            VISION_CONFIG["temporal_refresh_seconds"],
+        )
+        self._last_offer = None
+        self._offer_label_frames = 0
+        self._own_meld_count = 0
+        self._back_reference = TileBackReference()
+        self._validate_stream_config()
+        if backend in {"sight", "hybrid"}:
+            from .sight_classifier import SightTileClassifier
 
-    def recognize(self, source: str | Path | np.ndarray) -> VisionResult:
+            try:
+                self.tile_classifier = SightTileClassifier()
+            except (ImportError, OSError, RuntimeError, ValueError) as error:
+                raise VisionError(
+                    "无法加载 sight 牌面模型。请按视觉模块 README 安装可选依赖，"
+                    "并确认模型文件位于 models/sight。"
+                ) from error
+        elif backend == "template":
+            self.tile_classifier = None
+        else:
+            raise VisionError(f"Unknown vision classifier backend {backend!r}.")
+
+    @staticmethod
+    def _validate_stream_config():
+        for key in ("hybrid_max_tiles_per_frame", "hybrid_stable_frames", "river_stable_frames"):
+            value = VISION_CONFIG[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise VisionError(f"{key} 必须是正整数。")
+        for key in (
+            "hybrid_retry_seconds", "temporal_difference_threshold", "temporal_refresh_seconds",
+        ):
+            value = VISION_CONFIG[key]
+            if (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not np.isfinite(value)
+                or (value < 0 if key == "temporal_refresh_seconds" else value <= 0)
+            ):
+                requirement = "非负数" if key == "temporal_refresh_seconds" else "正数"
+                raise VisionError(f"{key} 必须是{requirement}。")
+
+    def recognize(
+        self,
+        source: str | Path | np.ndarray,
+        *,
+        regions: tuple[str, ...] | None = None,
+        incremental: bool = False,
+    ) -> VisionResult:
         image = read_image(source) if isinstance(source, (str, Path)) else source
         original, reference = _reference_image(image)
+        self._back_reference.observe(reference)
         height, width = original.shape[:2]
         reference_height, reference_width = reference.shape[:2]
         scale = (width / reference_width, height / reference_height)
         result_regions = {}
+        selected_regions = tuple(name for name in REGIONS if name != "dora") if regions is None else tuple(regions)
+        unknown_regions = set(selected_regions) - REGIONS.keys()
+        if unknown_regions:
+            names = ", ".join(sorted(unknown_regions))
+            raise VisionError(f"Unknown recognition regions: {names}.")
+        now = monotonic()
+        self._history.begin((width, height))
+        model_requests = []
+        statistics = {"reused_tiles": 0, "template_calls": 0, "model_tiles": 0}
+        offered_tile = self._recognize_offer(reference, scale, now, incremental, statistics)
+        unfiltered_hand_count = 0
 
-        for name, config in REGIONS.items():
+        for name in selected_regions:
+            config = REGIONS[name]
+            if name == "draw" and self._own_meld_count:
+                waiting = 13-3*self._own_meld_count
+                hand_config = REGIONS["hand"]
+                hand_x = round(hand_config["rect"][0]*reference_width)
+                slot_x, _, slot_width, _ = hand_config["slots"][waiting]
+                left = hand_x+slot_x-5
+                config = {**config, "rect": (left/reference_width, config["rect"][1],
+                                             (2*slot_width+10)/reference_width, config["rect"][3])}
+            diagnostics = {}
+            pending_tiles = 0
+            pending_boxes = []
             crop, origin = _extract_region(reference, config["rect"])
             if name == "hand":
                 tiles = _hand_tiles(reference, config["rect"], config)
+                unfiltered_hand_count = len(tiles)
+                if self._own_meld_count:
+                    tiles = [tile for tile in tiles if tile["slot"] < 13-3*self._own_meld_count]
             else:
                 original_crop_size = (crop.shape[1], crop.shape[0])
                 rotated = _rotate_region(crop, config.get("rotation", 0))
                 tiles = _contour_tiles(
                     rotated, name, config, origin,
                     config.get("rotation", 0), original_crop_size,
+                    diagnostics,
                 )
+                if name == "draw":
+                    # Exposed tiles are smaller than concealed tiles and may enter the old draw ROI.
+                    minimum_draw_height = REGIONS["hand"]["slots"][0][3]*.8
+                    tiles = [tile for tile in tiles if tile["bbox"][3] >= minimum_draw_height]
+            classifier_indices = []
+            classifier_faces = []
+            classifier_rotations = []
+            if self.backend == "sight":
+                for index, tile in enumerate(tiles):
+                    x, y, tile_width, tile_height = tile["bbox"]
+                    face = reference[y:y+tile_height, x:x+tile_width]
+                    if face.size and not self._is_back(face):
+                        if incremental:
+                            observation = self._history.observe(name, tile["bbox"], face)
+                            if self._history.reusable(observation, now) or (
+                                config["kind"] == "river"
+                                and observation.stable_frames < VISION_CONFIG["river_stable_frames"]
+                            ):
+                                continue
+                        classifier_indices.append(index)
+                        classifier_faces.append(face)
+                        rotation = config.get("rotation",0)
+                        classifier_rotations.append((rotation,(rotation+90)%360,(rotation+270)%360) if config["kind"] in {"river","meld"} else (rotation,))
+                predictions = self.tile_classifier.classify_many(
+                    classifier_faces, classifier_rotations
+                ) if classifier_faces else []
+                prediction_by_index = dict(zip(classifier_indices, predictions))
+            else:
+                prediction_by_index = {}
             visible_tiles = []
-            for tile in tiles:
+            for tile_index, tile in enumerate(tiles):
                 x, y, tile_width, tile_height = tile["bbox"]
                 if config["kind"] == "meld" and any(
                     self._overlaps(
@@ -417,23 +697,37 @@ class MahjongVision:
                             round(hand_tile["bbox"][3] / scale[1]),
                         ],
                     )
-                    for hand_tile in result_regions.get("hand", {}).get("tiles", [])
+                    for region in ("hand", "draw")
+                    for hand_tile in result_regions.get(region, {}).get("tiles", [])
                 ):
                     continue
-                if config["kind"] == "meld" and _is_tile_back(
-                    reference[y:y+tile_height, x:x+tile_width]
-                ):
+                face = reference[y:y+tile_height, x:x+tile_width]
+                if not face.size:
                     continue
+                is_back = self._is_back(face)
+                if config["kind"] == "meld" and not is_back and normalize_face(face) is None:
+                    continue
+                observation = self._history.observe(name, tile["bbox"], face)
                 original_box = [
                     round(x * scale[0]), round(y * scale[1]),
                     round(tile_width * scale[0]), round(tile_height * scale[1]),
                 ]
-                if self.template_bank.ready and _is_tile_back(
-                    _rotate_region(
-                        reference[y:y+tile_height, x:x+tile_width],
-                        config.get("rotation", 0),
-                    )
+                if incremental and self._history.reusable(observation, now):
+                    tile.update(observation.classification)
+                    tile["bbox"] = original_box
+                    visible_tiles.append(tile)
+                    statistics["reused_tiles"] += 1
+                    continue
+                if (
+                    incremental and config["kind"] == "river"
+                    and observation.stable_frames < VISION_CONFIG["river_stable_frames"]
                 ):
+                    pending_tiles += 1
+                    pending_boxes.append({"bbox": original_box, "stable_frames": observation.stable_frames})
+                    continue
+                if is_back:
+                    tile["is_back"] = True
+                    tile["label"] = None
                     tile["template_score"] = {
                         "label": None,
                         "score": 0.0,
@@ -441,22 +735,245 @@ class MahjongVision:
                         "candidate": None,
                         "reason": "tile_back",
                     }
-                elif self.template_bank.ready:
-                    face = reference[y:y+tile_height, x:x+tile_width]
-                    face = _rotate_region(face, config.get("rotation", 0))
-                    match = self.template_bank.classify(face)
-                    tile["label"] = match.label
-                    tile["template_score"] = match.as_dict()
+                else:
+                    prediction = prediction_by_index.get(tile_index)
+                    if prediction is not None:
+                        tile["classifier_score"] = prediction
+                        tile["label"] = prediction["label"]
+                        tile["classification_source"] = "sight"
+                    if self.template_bank.ready:
+                        match = self.template_bank.classify(face)
+                        if (
+                            self.backend != "sight"
+                            and config["kind"] == "meld"
+                            and match.label is not None
+                            and match.score < VISION_CONFIG["meld_match_score_threshold"]
+                        ):
+                            match = replace(match, label=None, reason="low_meld_template_score")
+                        tile["template_score"] = match.as_dict()
+                        statistics["template_calls"] += 1
+                        if (
+                            tile.get("label") in {"5m", "5p", "5s"}
+                            and match.label in {"0m", "0p", "0s"}
+                            and match.score >= self.template_bank.threshold
+                            and match.margin >= self.template_bank.minimum_margin
+                        ):
+                            tile["label"] = match.label
+                            tile["classification_source"] = "template_red_five"
+                        elif tile.get("label") is None and match.label is not None:
+                            tile["label"] = match.label
+                            tile["classification_source"] = "template" if prediction is None else "template_fallback"
+                if (
+                    self.backend == "hybrid"
+                    and config["kind"] in {"river", "meld"}
+                    and tile.get("label") is None
+                    and not is_back
+                    and (not incremental or (
+                        observation.stable_frames >= VISION_CONFIG["hybrid_stable_frames"]
+                        and now - observation.model_attempt_at >= VISION_CONFIG["hybrid_retry_seconds"]
+                    ))
+                ):
+                    rotation = config.get("rotation", 0)
+                    model_requests.append((
+                        observation, tile, face.copy(),
+                        (rotation,(rotation+90)%360,(rotation+270)%360),
+                    ))
+                self._history.remember(observation, self._classification(tile), now)
                 tile["bbox"] = original_box
                 visible_tiles.append(tile)
-            result_regions[name] = {"kind": config["kind"], "tiles": visible_tiles}
+            if config["kind"] == "meld":
+                visible_tiles = self._keep_kan_backs(visible_tiles, vertical=name in {"meld_right", "meld_left"})
+            if config["kind"] == "river" and all("slot" in tile for tile in visible_tiles):
+                by_slot = {tuple(tile["slot"]): tile for tile in visible_tiles}
+                visible_tiles = []
+                grid = config["grid"]
+                previous_count = len(by_slot)
+                for index in range(grid["rows"] * grid["columns"]):
+                    tile = by_slot.get(divmod(index, grid["columns"]))
+                    if tile is None:
+                        break
+                    visible_tiles.append(tile)
+                if len(visible_tiles) != previous_count:
+                    diagnostics["incomplete"] = True
+            result_regions[name] = {
+                "kind": config["kind"], "tiles": visible_tiles,
+                "complete": not pending_tiles and not any(diagnostics.values()),
+                "pending_tiles": pending_tiles,
+                "pending_boxes": pending_boxes, "diagnostics": diagnostics,
+            }
 
+        if model_requests:
+            model_requests.sort(key=lambda request: request[0].model_attempt_at)
+            budget = max(0, VISION_CONFIG["hybrid_max_tiles_per_frame"]-statistics["model_tiles"])
+            requests = model_requests[:budget]
+            predictions = self.tile_classifier.classify_many(
+                [request[2] for request in requests],
+                [request[3] for request in requests],
+            ) if requests else []
+            if len(predictions) != len(requests):
+                raise VisionError("单牌模型返回数量与请求数量不一致。")
+            for (observation, tile, _face, _rotations), prediction in zip(requests, predictions):
+                observation.model_attempt_at = now
+                tile["classifier_score"] = prediction
+                tile["label"] = prediction["label"]
+                tile["classification_source"] = "sight_fallback"
+                self._history.remember(observation, self._classification(tile), now)
+            statistics["model_tiles"] += len(requests)
+        if self.backend == "hybrid":
+            self._review_conflicts(reference,result_regions,scale,now,statistics)
+        own_melds = result_regions.get("meld_self")
+        if own_melds is not None and own_melds.get("complete") is True:
+            from ..analysis.yakuman.evaluator import _self_melds
+            try:
+                declared = _self_melds(own_melds)
+            except ValueError:
+                # Keep the previous layout until the exposed groups are fully identified.
+                declared = None
+            if declared or (declared == () and unfiltered_hand_count >= 12):
+                self._own_meld_count = len(declared)
+        self._history.finish()
         return VisionResult(
             (width, height),
             scale,
             result_regions,
-            {**self.template_bank.status, "skin": self.skin, "skin_name": TILE_SKINS[self.skin]},
+            {
+                **self.template_bank.status,
+                "classifier": self.tile_classifier.status if self.tile_classifier else {"name": "template"},
+                "skin": self.skin,
+                "skin_name": TILE_SKINS[self.skin],
+                "processing": statistics,
+                "backend": self.backend,
+            },
+            offered_tile,
         )
+
+    def _is_back(self, face):
+        return _is_tile_back(face) or self._back_reference.matches(face)
+
+    @staticmethod
+    def _keep_kan_backs(tiles, *, vertical=False):
+        ordered = sorted(tiles, key=lambda tile: (tile["bbox"][int(vertical)], tile["bbox"][int(not vertical)]))
+        keep = set()
+        for start in range(len(ordered)-3):
+            group = ordered[start:start+4]
+            faces = [tile.get("label") for tile in group if not tile.get("is_back")]
+            faces = ["5"+face[1:] if face and face.startswith("0") else face for face in faces]
+            if len(faces) == 2 and faces[0] is not None and faces[0] == faces[1]:
+                keep.update(id(tile) for tile in group if tile.get("is_back"))
+        # Opponents' concealed rows can touch the meld ROI. Covered tiles alone
+        # are not a meld; keep backs only beside two matching revealed kan faces.
+        return [tile for tile in tiles if not tile.get("is_back") or id(tile) in keep]
+
+    def _recognize_offer(self, reference, scale, now, incremental, statistics):
+        highlighted = _highlighted_offer(reference)
+        if highlighted is None:
+            self._last_offer = None
+            self._offer_label_frames = 0
+            return None
+        seat, (x, y, width, height) = highlighted
+        cx, cy, fw, fh = {
+            "river_top": (.5, .5, .5, .72),
+            "river_right": (.5, .36, .60, .47),
+            "river_left": (.55, .39, .74, .55),
+        }[seat]
+        faces, boxes = [], []
+        for factor in (.94, 1.0, 1.06):
+            w, h = round(width*fw*factor), round(height*fh*factor)
+            bx, by = round(x+width*cx-w/2), round(y+height*cy-h/2)
+            boxes.append((bx, by, w, h))
+            faces.append(reference[by:by+h, bx:bx+w])
+        box, face = boxes[1], faces[1]
+        observation = self._history.observe("offered_tile", box, face)
+        result = {"seat": seat, "bbox": [round(value*scale[index % 2]) for index, value in enumerate(box)],
+                  "label": None, "complete": False}
+        if incremental and self._history.reusable(observation, now):
+            result.update(observation.classification)
+            statistics["reused_tiles"] += 1
+            return self._confirm_offer(result, incremental)
+        if float(face_surface_mask(face).mean()) < VISION_CONFIG["face_parameters"]["surface_min_fraction"]:
+            return self._confirm_offer(result, incremental)
+        matches = [self.template_bank.classify(crop) for crop in faces]
+        statistics["template_calls"] += len(faces)
+        accepted = [match for match in matches if match.label is not None]
+        labels = {match.label for match in accepted}
+        if len(accepted) >= 2 and len(labels) == 1:
+            best = max(accepted, key=lambda match: match.score)
+            result.update(label=best.label, complete=True, template_score=best.as_dict())
+        elif (self.tile_classifier is not None
+              and (not incremental or now-observation.model_attempt_at >= VISION_CONFIG["hybrid_retry_seconds"])):
+            predictions = self.tile_classifier.classify_many([face], [(REGIONS[seat]["rotation"],)])
+            if len(predictions) != 1:
+                raise VisionError("当前来牌模型返回数量与请求数量不一致。")
+            prediction = predictions[0]
+            observation.model_attempt_at = now
+            statistics["model_tiles"] += 1
+            result.update(label=prediction["label"], complete=prediction["label"] is not None,
+                          classifier_score=prediction)
+        self._history.remember(observation, {key: value for key, value in result.items() if key not in {"seat", "bbox"}}, now)
+        return self._confirm_offer(result, incremental)
+
+    def _confirm_offer(self, result, incremental):
+        previous = self._last_offer
+        x, y, width, height = result["bbox"]
+        key = (result["seat"], result["label"], x+width/2, y+height/2)
+        same = (previous is not None and key[:2] == previous[:2]
+                and abs(key[2]-previous[2]) <= max(4, width/4)
+                and abs(key[3]-previous[3]) <= max(4, height/4))
+        self._offer_label_frames = self._offer_label_frames+1 if same and result["label"] is not None else 1
+        self._last_offer = key if result["label"] is not None else None
+        result["complete"] = result["label"] is not None and (not incremental or self._offer_label_frames >= 2)
+        return result
+
+    def _review_conflicts(self, reference, regions, scale, now, statistics):
+        counts = {}
+        for name, region in regions.items():
+            if name == "dora":
+                continue
+            for tile in region["tiles"]:
+                label=tile.get("label")
+                label="5"+label[1:] if label and label.startswith("0") else label
+                if label: counts[label]=counts.get(label,0)+1
+        requests=[]
+        for name,region in regions.items():
+            if region["kind"] not in {"river","meld"}:continue
+            for tile in region["tiles"]:
+                label=tile.get("label")
+                canonical="5"+label[1:] if label and label.startswith("0") else label
+                if counts.get(canonical,0)<=4 or tile.get("conflict_checked") or tile.get("classification_source","").startswith("sight"):continue
+                bbox=[round(tile["bbox"][i]/scale[i%2]) for i in range(4)]
+                observation=self._history.current(name,bbox)
+                if observation is None:continue
+                if now-observation.model_attempt_at<VISION_CONFIG["hybrid_retry_seconds"]:continue
+                x,y,w,h=bbox
+                requests.append((float((tile.get("template_score") or {}).get("score",0)),tile,observation,(x,y,w,h),REGIONS[name].get("rotation",0)))
+        budget=max(0,VISION_CONFIG["hybrid_max_tiles_per_frame"]-statistics["model_tiles"])
+        if not requests or not budget:return
+        _,tile,observation,(x,y,w,h),rotation=min(requests,key=lambda item:(item[2].model_attempt_at,item[0]))
+        faces=[]
+        for dx in (-1,0,1):
+            if len(faces)>=budget:break
+            if x+dx>=0 and x+dx+w<=reference.shape[1]:faces.append(reference[y:y+h,x+dx:x+dx+w])
+        predictions=self.tile_classifier.classify_many(faces,[(rotation,)]*len(faces))
+        if len(predictions)!=len(faces):raise VisionError("冲突复核返回数量与请求数量不一致。")
+        candidates={p.get("candidate",p.get("label")) for p in predictions}
+        accepted=[p for p in predictions if p.get("label") is not None]
+        tile["conflict_checked"]=False
+        tile["conflict_classifier_score"]={"views":predictions}
+        if len(candidates)==1 and None not in candidates and accepted:
+            tile["conflict_checked"]=True
+            tile["label"]=accepted[0]["label"]
+            tile["classification_source"]="sight_conflict_check"
+        self._history.remember(observation,self._classification(tile),now)
+        observation.model_attempt_at=now
+        statistics["model_tiles"]+=len(predictions)
+
+    @staticmethod
+    def _classification(tile):
+        return {
+            key: tile[key]
+            for key in ("label", "is_back", "template_score", "classifier_score", "classification_source", "conflict_checked", "conflict_classifier_score")
+            if key in tile
+        }
 
     @staticmethod
     def _overlaps(first, second):

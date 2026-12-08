@@ -4,37 +4,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .config import PROJECT_ROOT, VISION_CONFIG
 
 TEMPLATE_SIZE = (48, 72)
-MATCH_SCORE_THRESHOLD = 0.6
-FACE_PARAMETERS = {
-    "background_percentile": 85,
-    "minimum_background": 64,
-    "minimum_crop_side": 8,
-    "white_min_channel": 0.94,
-    "fallback_white_min_channel": 0.84,
-    "polygon_epsilon": 0.03,
-    "minimum_area_fraction": 0.2,
-    "fallback_minimum_area_fraction": 0.5,
-    "warp_size": (40, 60),
-    "face_trim": 3,
-    "glyph_min_channel": 0.7,
-    "blank_ink_min_channel": 0.96,
-    "blank_max_ink_fraction": 0.01,
-    "glyph_size": (30, 50),
-    "glyph_padding": 2,
-    "blur_kernel": (3, 3),
-    "blur_sigma": 1.0,
-    "ink_offset": 0.15,
-    "ink_contrast": 0.45,
-    "red_contrast": 0.3,
-    "green_contrast": 0.2,
-    "correlation_weight": 0.65,
-    "mse_weight": 0.35,
-    "mse_scale": 6.0,
-    "constant_mse_scale": 5.0,
-}
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+MATCH_SCORE_THRESHOLD = VISION_CONFIG["match_score_threshold"]
+TEMPLATE_ROTATIONS = tuple(VISION_CONFIG["template_rotations"])
+FACE_PARAMETERS = VISION_CONFIG["face_parameters"]
 TEMPLATE_ROOT = PROJECT_ROOT / "resources" / "templates"
 TILE_SKINS = {
     "default": "默认牌面",
@@ -59,6 +34,7 @@ class TemplateMatch:
     margin: float
     candidate: str | None
     reason: str | None
+    orientation: int | None = None
 
     def as_dict(self):
         return {
@@ -67,6 +43,7 @@ class TemplateMatch:
             "margin": round(self.margin, 4),
             "candidate": self.candidate,
             "reason": self.reason,
+            "orientation": self.orientation,
         }
 
 
@@ -101,11 +78,22 @@ def _face_quad(normalized: np.ndarray, threshold: float, minimum_area: float):
     return quad
 
 
+def face_surface_mask(image: np.ndarray) -> np.ndarray:
+    minimum = image.min(axis=2)
+    chroma = image.max(axis=2) - minimum
+    return (
+        (minimum >= FACE_PARAMETERS["surface_min_channel"])
+        & (chroma <= FACE_PARAMETERS["surface_max_chroma"])
+    )
+
+
 def normalize_face(image: np.ndarray) -> np.ndarray | None:
     """Rectify a tile's white face and normalize its colored glyph."""
     if image.ndim != 3 or image.shape[2] != 3 or image.size == 0:
         return None
     if min(image.shape[:2]) < FACE_PARAMETERS["minimum_crop_side"]:
+        return None
+    if float(face_surface_mask(image).mean()) < FACE_PARAMETERS["surface_min_fraction"]:
         return None
 
     background = np.percentile(
@@ -180,35 +168,45 @@ def normalize_face(image: np.ndarray) -> np.ndarray | None:
     )
 
 
-def _feature_similarity(left: np.ndarray, right: np.ndarray) -> float:
-    mse = float(np.mean((left - right) ** 2))
-    left_values, right_values = left.reshape(-1), right.reshape(-1)
-    left_centered = left_values - left_values.mean()
-    right_centered = right_values - right_values.mean()
-    denominator = float(np.linalg.norm(left_centered) * np.linalg.norm(right_centered))
-    if denominator > 1e-8:
-        correlation = float(left_centered @ right_centered / denominator)
-    else:
-        correlation = 1 - mse * FACE_PARAMETERS["constant_mse_scale"]
-    score = (
-        FACE_PARAMETERS["correlation_weight"] * correlation
-        + FACE_PARAMETERS["mse_weight"]
-        * (1 - min(1, mse * FACE_PARAMETERS["mse_scale"]))
-    )
-    return float(np.clip(score, -1, 1))
+def is_blank_face(feature: np.ndarray | None) -> bool:
+    return feature is not None and float(
+        (feature.min(axis=2) < FACE_PARAMETERS["blank_ink_min_channel"]).mean()
+    ) <= FACE_PARAMETERS["blank_max_ink_fraction"]
 
 
 class TileTemplateBank:
     """Match upright face crops against labeled PNGs in a template directory."""
 
     def __init__(self, directory: str | Path = DEFAULT_TEMPLATE_DIR,
-                 threshold: float = MATCH_SCORE_THRESHOLD, minimum_margin: float = 0.035):
+                 threshold: float = MATCH_SCORE_THRESHOLD,
+                 minimum_margin: float = VISION_CONFIG["minimum_match_margin"]):
         self.directory = Path(directory)
         if not 0 <= threshold <= 1 or not 0 <= minimum_margin <= 1:
             raise ValueError("Template thresholds must be between zero and one.")
         self.threshold = threshold
         self.minimum_margin = minimum_margin
         self._templates = self._load_templates()
+        self._variant_degrees = []
+        self._variant_vectors = []
+        self._variant_offsets = {}
+        variant_count = 0
+        for label, orientations in self._templates.items():
+            self._variant_offsets[label] = variant_count
+            for degrees, feature in orientations:
+                self._variant_degrees.append(degrees)
+                self._variant_vectors.append(feature.reshape(-1))
+                variant_count += 1
+        if self._variant_vectors:
+            vectors = np.stack(self._variant_vectors)
+            self._variant_centered = vectors - vectors.mean(axis=1, keepdims=True)
+            self._variant_norms = np.linalg.norm(self._variant_centered, axis=1)
+            self._variant_squared_means = np.mean(vectors * vectors, axis=1)
+            self._variant_vectors = vectors
+        else:
+            self._variant_centered = np.empty((0, 0), dtype=np.float32)
+            self._variant_norms = np.empty((0,), dtype=np.float32)
+            self._variant_squared_means = np.empty((0,), dtype=np.float32)
+            self._variant_vectors = np.empty((0, 0), dtype=np.float32)
 
     @property
     def labels(self) -> tuple[str, ...]:
@@ -238,12 +236,24 @@ class TileTemplateBank:
 
         for path in sorted(self.directory.glob("*.png")):
             encoded = np.fromfile(path, dtype=np.uint8)
-            image = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
-            if image is None:
+            original = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+            if original is None:
                 continue
-            feature = normalize_face(image)
-            if feature is not None:
-                templates[path.stem.lower()] = feature
+            orientations = []
+            for degrees in TEMPLATE_ROTATIONS:
+                image = original if degrees == 0 else cv2.rotate(
+                    original,
+                    {
+                        90: cv2.ROTATE_90_CLOCKWISE,
+                        180: cv2.ROTATE_180,
+                        270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+                    }[degrees],
+                )
+                feature = normalize_face(image)
+                if feature is not None:
+                    orientations.append((degrees, feature))
+            if orientations:
+                templates[path.stem.lower()] = tuple(orientations)
         return templates
 
     def classify(self, face: np.ndarray) -> TemplateMatch:
@@ -253,17 +263,41 @@ class TileTemplateBank:
         query = normalize_face(face)
         if query is None:
             return TemplateMatch(None, 0.0, 0.0, None, "tile_face_not_found")
-        ranked = sorted(
-            (
-                (_feature_similarity(query, template), label)
-                for label, template in self._templates.items()
-            ),
-            reverse=True,
+        query_vector = query.reshape(-1)
+        centered_query = query_vector - query_vector.mean()
+        products = self._variant_vectors @ query_vector / len(query_vector)
+        mse = np.maximum(
+            0,
+            self._variant_squared_means
+            + np.mean(query_vector * query_vector)
+            - 2 * products,
         )
-        score, candidate = ranked[0]
+        denominator = self._variant_norms * np.linalg.norm(centered_query)
+        correlations = np.divide(
+            self._variant_centered @ centered_query,
+            denominator,
+            out=1 - mse * FACE_PARAMETERS["constant_mse_scale"],
+            where=denominator > 1e-8,
+        )
+        scores = np.clip(
+            FACE_PARAMETERS["correlation_weight"] * correlations
+            + FACE_PARAMETERS["mse_weight"]
+            * (1 - np.minimum(1, mse * FACE_PARAMETERS["mse_scale"])),
+            -1,
+            1,
+        )
+        ranked = []
+        for label, start in self._variant_offsets.items():
+            stop = start + len(self._templates[label])
+            index = start + int(np.argmax(scores[start:stop]))
+            ranked.append((float(scores[index]), label, self._variant_degrees[index]))
+        ranked.sort(reverse=True)
+        score, candidate, orientation = ranked[0]
         margin = score - ranked[1][0] if len(ranked) > 1 else score
         if score < self.threshold:
-            return TemplateMatch(None, score, margin, candidate, "low_template_score")
+            return TemplateMatch(None, score, margin, candidate, "low_template_score", orientation)
         if margin < self.minimum_margin:
-            return TemplateMatch(None, score, margin, candidate, "ambiguous_template_match")
-        return TemplateMatch(candidate, score, margin, candidate, None)
+            return TemplateMatch(None, score, margin, candidate, "ambiguous_template_match", orientation)
+        if candidate == "white" and not is_blank_face(query):
+            return TemplateMatch(None, score, margin, candidate, "nonblank_white_candidate", orientation)
+        return TemplateMatch(candidate, score, margin, candidate, None, orientation)
