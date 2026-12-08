@@ -52,6 +52,16 @@ class SightTileClassifier:
     """Run the sight Mahjong classifier on cropped tile faces."""
 
     def __init__(self):
+        self.model_dir = PROJECT_ROOT / "models" / "sight"
+        self._onnx = None
+        if (self.model_dir/"model.onnx").is_file():
+            from .sight_onnx import OnnxSightModel
+            self._onnx = OnnxSightModel(self.model_dir, VISION_CONFIG["sight_device"])
+            self.device = self._onnx.device
+            self.labels = self._onnx.labels
+            self.batch_size = VISION_CONFIG["sight_batch_size"]
+            self.confidence_threshold = VISION_CONFIG["sight_confidence_threshold"]
+            return
         import torch
         from transformers import AutoImageProcessor, AutoModelForImageClassification
 
@@ -60,7 +70,6 @@ class SightTileClassifier:
         if device_name == "auto":
             device_name = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device_name)
-        self.model_dir = PROJECT_ROOT / "models" / "sight"
         required_files = ("config.json", "preprocessor_config.json", "model.safetensors")
         missing_files = [name for name in required_files if not (self.model_dir / name).is_file()]
         if missing_files:
@@ -86,7 +95,9 @@ class SightTileClassifier:
         return {
             "name": "sight",
             "model": MODEL_ID,
-            "device": str(self.device),
+            "device": self._onnx.device if self._onnx is not None else str(self.device),
+            "runtime": "onnxruntime" if self._onnx is not None else "pytorch",
+            "device_fallback": self._onnx.fallback_reason if self._onnx is not None else None,
             "confidence_threshold": self.confidence_threshold,
         }
 
@@ -123,13 +134,14 @@ class SightTileClassifier:
         class_scores = [{} for _ in faces]
         for start in range(0, len(requests), self.batch_size):
             batch = requests[start:start + self.batch_size]
-            inputs = self.processor(
-                images=[item[2] for item in batch], return_tensors="pt"
-            )
-            inputs = {key: value.to(self.device) for key, value in inputs.items()}
-            with self.torch.inference_mode():
-                probabilities = self.torch.softmax(self.model(**inputs).logits, dim=-1)
-            rows = probabilities.cpu().numpy()
+            if self._onnx is not None:
+                rows = self._onnx.predict([item[2] for item in batch])
+            else:
+                inputs = self.processor(images=[item[2] for item in batch], return_tensors="pt")
+                inputs = {key: value.to(self.device) for key, value in inputs.items()}
+                with self.torch.inference_mode():
+                    probabilities = self.torch.softmax(self.model(**inputs).logits, dim=-1)
+                rows = probabilities.cpu().numpy()
             for (face_index, degrees, _), scores in zip(batch, rows):
                 for class_index, score in enumerate(scores):
                     previous = class_scores[face_index].get(class_index)

@@ -2,7 +2,10 @@ import json
 from pathlib import Path
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if __package__.startswith("Modules"):
+    from runtime_paths import PROJECT_ROOT
+else:
+    from ...runtime_paths import PROJECT_ROOT
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 DEFAULT_INTERVAL_MS = 200
 

@@ -1,10 +1,11 @@
 from dataclasses import dataclass
 from time import perf_counter, perf_counter_ns
-from threading import Event
+from threading import Event, Lock
 
 from PySide6.QtCore import QThread, Signal
 
 from ..analysis import AnalysisEngine, AnalysisResult
+from ..analysis.strategy_log import StrategyLog
 from ..control import ControlAdapter, ControlResult
 from ..vision import MahjongVision
 from .window import CapturePending, WindowCapture
@@ -41,6 +42,7 @@ class CapturePipeline(QThread):
         vision_regions=None,
         analysis=None,
         control=None,
+        strategy_log=None,
     ):
         super().__init__()
         self.hwnd = int(hwnd)
@@ -50,7 +52,34 @@ class CapturePipeline(QThread):
         self._vision_regions = None if vision_regions is None else tuple(vision_regions)
         self._analysis = analysis or AnalysisEngine()
         self._control = control or ControlAdapter()
+        set_hand_only = getattr(self._control, "set_hand_only", None)
+        if callable(set_hand_only):
+            set_hand_only(getattr(self._analysis, "hand_only", False) is True)
+        set_call_evaluator = getattr(self._control, "set_call_evaluator", None)
+        if callable(set_call_evaluator):
+            set_call_evaluator(getattr(self._analysis, "evaluate_call", None))
         self._stop_event = Event()
+        self._strategy_log = strategy_log
+        self._analysis_lock = Lock()
+        self._pending_analysis = None
+
+    def set_analysis(self, analysis):
+        """Queue a complete immutable-configuration engine for the next frame."""
+        with self._analysis_lock:
+            self._pending_analysis = analysis
+
+    def _apply_pending_analysis(self):
+        with self._analysis_lock:
+            pending = self._pending_analysis
+            self._pending_analysis = None
+        if pending is not None:
+            self._analysis = pending
+            bind_mode = getattr(self._control, "set_hand_only", None)
+            if callable(bind_mode):
+                bind_mode(pending.hand_only)
+            bind_call = getattr(self._control, "set_call_evaluator", None)
+            if callable(bind_call):
+                bind_call(pending.evaluate_call)
 
     def stop(self):
         self._stop_event.set()
@@ -59,10 +88,15 @@ class CapturePipeline(QThread):
             disable()
 
     def run(self):
+        trace = None if self._strategy_log is False else self._strategy_log
+        if trace is None and self._strategy_log is not False:
+            trace = StrategyLog(warning=self.capture_waiting.emit)
         try:
             capture = self._capture_factory(self.hwnd)
             vision = self._vision_factory()
         except Exception as error:
+            if trace is not None:
+                trace.error(f"采集管线初始化失败：{error}")
             self.stage_error.emit(f"采集管线初始化失败：{error}")
             return
 
@@ -71,6 +105,7 @@ class CapturePipeline(QThread):
             started = perf_counter()
             pipeline_started = perf_counter_ns()
             try:
+                self._apply_pending_analysis()
                 frame = capture.capture()
                 vision_started = perf_counter_ns()
                 prepare = getattr(self._control, "process_frame", None)
@@ -78,7 +113,10 @@ class CapturePipeline(QThread):
                 if control_result.handled:
                     vision_result = None
                     vision_ms = 0.0
-                    self._analysis.reset()
+                    action = control_result.action
+                    new_round = isinstance(action, str) or (isinstance(action, dict) and action.get("type") == "settlement")
+                    reset = getattr(self._analysis, "reset_target", self._analysis.reset) if new_round else self._analysis.reset
+                    reset()
                     analysis_result = AnalysisResult(None, status=control_result.status)
                 else:
                     vision_result = vision.recognize(
@@ -117,6 +155,9 @@ class CapturePipeline(QThread):
                     vision_ms=vision_ms,
                     pipeline_ms=(perf_counter_ns() - pipeline_started) / 1_000_000,
                 )
+                if trace is not None:
+                    state = getattr(self._analysis, "strategy_state", None)
+                    trace.record(update, state=state if isinstance(state, dict) else None)
                 self.frame_processed.emit(update)
                 if last_error is not None:
                     last_error = None
@@ -135,6 +176,8 @@ class CapturePipeline(QThread):
                     reset()
                 message = str(error)
                 if message != last_error:
+                    if trace is not None:
+                        trace.error(message)
                     self.stage_error.emit(message)
                     last_error = message
 

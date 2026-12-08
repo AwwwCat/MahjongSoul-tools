@@ -1,0 +1,155 @@
+from math import hypot
+from random import Random
+from threading import Event, Lock
+from time import monotonic
+
+from .config import ControlSettings
+from .window import WindowTarget
+
+
+class MouseCancelled(RuntimeError):
+    pass
+
+
+def trajectory(start, end, curvature, steps, rng):
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    length = max(1, hypot(dx, dy))
+    bend = min(120, length * curvature) * rng.choice((-1, 1))
+    nx, ny = -dy / length * bend, dx / length * bend
+    first = (start[0] + dx * 0.30 + nx, start[1] + dy * 0.30 + ny)
+    second = (start[0] + dx * 0.72 + nx * .55, start[1] + dy * 0.72 + ny * .55)
+    points = []
+    for index in range(1, steps + 1):
+        t = index / steps
+        t = t * t * t * (10 + t * (-15 + t * 6))
+        u = 1 - t
+        points.append(tuple(round(u**3 * start[axis] + 3*u*u*t*first[axis] + 3*u*t*t*second[axis] + t**3*end[axis]) for axis in (0, 1)))
+    points[-1] = tuple(end)
+    return points
+
+
+class MouseController:
+    def __init__(self, settings=None, *, backend=None, target_factory=WindowTarget, rng=None):
+        self.settings = (settings or ControlSettings()).validate()
+        self._backend = backend
+        self._target_factory = target_factory
+        self._rng = rng or Random()
+        self._state_lock = Lock()
+        self._action_lock = Lock()
+        self._cancel = Event()
+        self._cancel.set()
+
+    @property
+    def enabled(self):
+        return not self._cancel.is_set()
+
+    def enable(self):
+        with self._state_lock:
+            if self._cancel.is_set():
+                self._cancel = Event()
+
+    def disable(self):
+        with self._state_lock:
+            self._cancel.set()
+
+    def configure(self, settings):
+        settings.validate()
+        self.disable()
+        self.settings = settings
+
+    def click_client(self, hwnd, bbox, image_size, *, guard=None):
+        return self._perform(hwnd, bbox, image_size, guard=guard)
+
+    def move_client(self, hwnd, bbox, image_size, *, guard=None):
+        return self._perform(hwnd, bbox, image_size, guard=guard, move_only=True)
+
+    def scroll_client(self, hwnd, bbox, image_size, steps, *, guard=None):
+        if isinstance(steps, bool) or not isinstance(steps, int) or not -6 <= steps <= 6 or steps == 0:
+            raise ValueError("滚动幅度必须是 -6～6 的非零整数。")
+        return self._perform(hwnd, bbox, image_size, scroll=steps, guard=guard)
+
+    def _perform(self, hwnd, bbox, image_size, scroll=None, guard=None, move_only=False):
+        if not self._action_lock.acquire(blocking=False):
+            return False
+        cancel, settings = self._cancel, self.settings
+        pressed = False
+        backend = None
+        try:
+            if cancel.is_set():
+                return False
+            if self._backend is None:
+                import pyautogui
+                self._backend = pyautogui
+            backend = self._backend
+            target = self._target_factory(hwnd)
+            initial = target.bounds()
+            left, top, width, height = initial
+            if tuple(image_size) != (width, height):
+                raise MouseCancelled("窗口尺寸已变化，等待新的截图。")
+            x, y, w, h = bbox
+            if w <= 0 or h <= 0 or x < 0 or y < 0 or x+w > width or y+h > height:
+                raise MouseCancelled("点击区域超出雀魂客户区。")
+            jitter = min(settings.jitter, w / 5, h / 5)
+            end = (round(left+x+w*.5+self._rng.uniform(-jitter,jitter)), round(top+y+h*.55+self._rng.uniform(-jitter,jitter)))
+            start = tuple(backend.position())
+            if not backend.onScreen(*end):
+                raise MouseCancelled("目标超出主显示器可控制范围。")
+            if not backend.onScreen(*start):
+                raise MouseCancelled("请先把鼠标移到主显示器。")
+            duration = self._rng.uniform(settings.move_min, settings.move_max)
+            points = trajectory(start, end, settings.curvature, max(2, round(duration*settings.sample_hz)), self._rng)
+            if any(not backend.onScreen(*point) for point in points):
+                points = trajectory(start, end, 0, len(points), self._rng)
+
+            def check():
+                if cancel.is_set():
+                    raise MouseCancelled("鼠标控制已关闭。")
+                if guard is not None and not guard():
+                    raise MouseCancelled("截图已过期，动作已停止。")
+                if target.bounds() != initial:
+                    raise MouseCancelled("窗口移动或失去焦点，动作已停止。")
+                backend.failSafeCheck()
+
+            check()
+            if cancel.wait(self._rng.uniform(settings.reaction_min, settings.reaction_max)):
+                raise MouseCancelled("鼠标控制已关闭。")
+            previous = start
+            began = monotonic()
+            for index, point in enumerate(points, 1):
+                check()
+                actual = tuple(backend.position())
+                if hypot(actual[0]-previous[0], actual[1]-previous[1]) > 20:
+                    raise MouseCancelled("检测到手动移动鼠标，动作已停止。")
+                if not backend.onScreen(*point):
+                    raise MouseCancelled("轨迹超出主显示器范围。")
+                backend.moveTo(*point, duration=0, _pause=False)
+                previous = point
+                if cancel.wait(max(0, began+index*duration/len(points)-monotonic())):
+                    raise MouseCancelled("鼠标控制已关闭。")
+            check()
+            target.check_point(end)
+            if move_only:
+                return True
+            if scroll is not None:
+                backend.scroll(scroll, _pause=False)
+                return True
+            pressed = True
+            backend.mouseDown(button="left", _pause=False)
+            if cancel.wait(settings.click_hold):
+                raise MouseCancelled("鼠标控制已关闭。")
+            return True
+        except Exception:
+            self.disable()
+            raise
+        finally:
+            try:
+                if pressed and backend is not None:
+                    try:
+                        backend.mouseUp(button="left", _pause=False)
+                    except Exception:
+                        self.disable()
+                        # Emergency release must also work when the cursor reached a failsafe corner.
+                        backend.platformModule._mouseUp(*backend.position(), "left")
+                        raise
+            finally:
+                self._action_lock.release()
