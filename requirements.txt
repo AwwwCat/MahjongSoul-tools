@@ -1,5 +1,14 @@
 PySide6>=6.6,<7
 numpy>=2,<3
 opencv-python-headless>=4.11,<5
+onnxruntime>=1.23,<2; sys_platform != "win32"
+# Windows: GPU provider uses system CUDA 12.8+/cuDNN 9; no CUDA extras bundled.
+onnxruntime-gpu>=1.23,<1.27; sys_platform == "win32"
 mahjong==2.3.0
 PyAutoGUI>=0.9.54,<0.10
+# Development/export only; excluded from the standalone application.
+torch>=2.6,<3
+transformers>=4.36,<5
+onnx>=1.17,<2
+Pillow>=10.1,<12
+PyInstaller>=6.14,<7
