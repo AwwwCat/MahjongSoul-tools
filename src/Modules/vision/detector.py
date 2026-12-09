@@ -5,10 +5,11 @@ from time import monotonic
 import cv2
 import numpy as np
 
-from .templates import DEFAULT_SKIN, TILE_SKINS, TEMPLATE_ROOT, TileTemplateBank, face_surface_mask, normalize_face
+from .templates import DEFAULT_SKIN, REQUIRED_LABELS, TILE_SKINS, TEMPLATE_ROOT, TileTemplateBank, face_surface_mask, normalize_face, surface_views
 from .config import VISION_CONFIG
 from .temporal import TileHistory
 from .backs import TileBackReference
+from .geometry import grid_edges_visible, row_boundary_visible, split_touching, variable_river
 
 
 REFERENCE_SIZE = tuple(VISION_CONFIG["reference_size"])
@@ -358,6 +359,9 @@ def _grid_slot(box, grid):
 def _recover_river_slots(boxes, grid, region_name, image, diagnostics=None):
     if not boxes:
         return boxes
+    dynamic=variable_river(boxes,grid,image,diagnostics,VISION_CONFIG['river_recover_missing_slots'])
+    if dynamic is not None:
+        return dynamic
     slots = {}
     columns, rows = grid["columns"], grid["rows"]
     for tile in boxes:
@@ -460,20 +464,34 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
                 for row in range(1, rows):
                     boundary = round(y+row*height/rows)
                     gutters = mask[max(y,boundary-3):min(y+height,boundary+4), x:x+width]
-                    separated = separated and bool(gutters.size) and float((gutters > 0).mean(axis=1).min()) < .45
+                    separated = separated and bool(gutters.size) and (
+                        float((gutters > 0).mean(axis=1).min()) < .45
+                        or row_boundary_visible(image, contour_box, boundary)
+                    )
+                if not separated and width > 1.5*column_pitch:
+                    separated = grid_edges_visible(image, contour_box, config["grid"])
                 if not separated:
                     if diagnostics is not None:
                         diagnostics["obstructed"] = True
                     continue
-            pieces = (
-                _split_grid_contour(contour_box, config["grid"])
-                if "grid" in config else [contour_box]
-            )
+            if config['kind']=='meld':
+                nominal=config.get('tile_size',{'meld_self':(47,65),'meld_top':(35,40)}.get(name,(27,43)))
+                pieces=split_touching(image,contour_box,nominal)
+            elif 'grid' in config:
+                grid=config['grid']
+                nominal=(np.linalg.norm(grid['basis'][0])*.9,np.linalg.norm(grid['basis'][1])*.85)
+                # Keep a single sideways tile intact; use real seams for columns.
+                if height<1.6*np.linalg.norm(grid['basis'][1]):
+                    pieces=split_touching(image,contour_box,nominal)
+                else:
+                    pieces=_split_grid_contour(contour_box,grid)
+            else:
+                pieces=[contour_box]
             for x, y, width, height in pieces:
                 if not minimum_width <= width <= maximum_width or not minimum_height <= height <= maximum_height:
                     continue
                 aspect = width / height
-                if not 0.35 <= aspect <= (2.2 if config["kind"] == "meld" else 1.4):
+                if not 0.35 <= aspect <= (2.2 if config["kind"] in {"meld","river"} else 1.4):
                     continue
                 if name == "meld_self" and width*height < 1000:
                     continue
@@ -482,11 +500,11 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
                     fill = float((mask[y:y+height, x:x+width] > 0).mean())
                     minimum_fill = max(minimum_fill, VISION_CONFIG["face_parameters"]["surface_min_fraction"])
                 else:
-                    fill = min(1.0, area / max(1, width * height))
+                    fill = float((mask[y:y+height, x:x+width] > 0).mean())
                 if fill < minimum_fill:
                     continue
                 box = (x, y, width, height)
-                if "grid" in config and not _aligned_to_grid(box, config["grid"]):
+                if "grid" in config and config['kind']!='river' and not _aligned_to_grid(box, config["grid"]):
                     continue
                 key = tuple(box)
                 candidates[key] = max(fill, candidates.get(key, 0.0))
@@ -496,6 +514,15 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
         {"bbox": list(box), "shape_score": fill}
         for box, fill in candidates.items()
     ]
+    if config["kind"] == "meld":
+        # A disconnected pale island inside a dark glyph can form a second
+        # external contour. It is part of the enclosing tile, not another tile.
+        local_boxes = [item for item in local_boxes if not any(
+            outer[0] <= item["bbox"][0] and outer[1] <= item["bbox"][1]
+            and outer[0]+outer[2] >= item["bbox"][0]+item["bbox"][2]
+            and outer[1]+outer[3] >= item["bbox"][1]+item["bbox"][3]
+            and outer[2]*outer[3] > 1.5*item["bbox"][2]*item["bbox"][3]
+            for outer in candidates)]
     if "grid" in config and config["kind"] == "river":
         local_boxes = _recover_river_slots(local_boxes, config["grid"], name, image, diagnostics)
     boxes = []
@@ -505,6 +532,8 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
             box["slot"] = item["slot"]
         if item.get("recovered_from_grid"):
             box["recovered_from_grid"] = True
+        if item.get('sideways'):
+            box['sideways']=True
         boxes.append(box)
     if name == "dora":
         boxes = _merge_overlapping(boxes)
@@ -559,25 +588,30 @@ class MahjongVision:
         directory = Path(template_dir) if template_dir is not None else TEMPLATE_ROOT / skin
         self.template_bank = TileTemplateBank(directory)
         backend = VISION_CONFIG["classifier_backend"]
+        # Keep the old model-first backend name usable in existing configs.
+        backend = "model" if backend == "sight" else backend
         self.backend = backend
         self._history = TileHistory(
             VISION_CONFIG["temporal_difference_threshold"],
             VISION_CONFIG["temporal_refresh_seconds"],
+            box_tolerance=VISION_CONFIG["temporal_box_tolerance"],
+            brightness_tolerance=VISION_CONFIG["temporal_brightness_tolerance"],
+            pixel_noise_tolerance=VISION_CONFIG["temporal_pixel_noise_tolerance"],
         )
         self._last_offer = None
         self._offer_label_frames = 0
         self._own_meld_count = 0
         self._back_reference = TileBackReference()
         self._validate_stream_config()
-        if backend in {"sight", "hybrid"}:
-            from .sight_classifier import SightTileClassifier
+        if backend in {"model", "hybrid"}:
+            from .classifier import create_tile_classifier
 
             try:
-                self.tile_classifier = SightTileClassifier()
+                self.tile_classifier = create_tile_classifier()
             except (ImportError, OSError, RuntimeError, ValueError) as error:
                 raise VisionError(
-                    "无法加载 sight 牌面模型。请按视觉模块 README 安装可选依赖，"
-                    "并确认模型文件位于 models/sight。"
+                    "无法加载单牌分类模型。请检查 vision.tile_model 设置，"
+                    "并确认已训练模型文件位于 models/yolo。"
                 ) from error
         elif backend == "template":
             self.tile_classifier = None
@@ -586,6 +620,10 @@ class MahjongVision:
 
     @staticmethod
     def _validate_stream_config():
+        labels = VISION_CONFIG["hybrid_verify_labels"]
+        if (not isinstance(labels, list) or any(not isinstance(label, str) or label not in REQUIRED_LABELS for label in labels)
+                or len(labels) != len(set(labels))):
+            raise VisionError("hybrid_verify_labels 必须是无重复的合法牌名列表。")
         for key in ("hybrid_max_tiles_per_frame", "hybrid_stable_frames", "river_stable_frames"):
             value = VISION_CONFIG[key]
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -662,11 +700,11 @@ class MahjongVision:
             classifier_indices = []
             classifier_faces = []
             classifier_rotations = []
-            if self.backend == "sight":
+            if self.backend == "model":
                 for index, tile in enumerate(tiles):
                     x, y, tile_width, tile_height = tile["bbox"]
                     face = reference[y:y+tile_height, x:x+tile_width]
-                    if face.size and not self._is_back(face):
+                    if face.size:
                         if incremental:
                             observation = self._history.observe(name, tile["bbox"], face)
                             if self._history.reusable(observation, now) or (
@@ -674,6 +712,8 @@ class MahjongVision:
                                 and observation.stable_frames < VISION_CONFIG["river_stable_frames"]
                             ):
                                 continue
+                        if self._is_back(face):
+                            continue
                         classifier_indices.append(index)
                         classifier_faces.append(face)
                         rotation = config.get("rotation",0)
@@ -704,9 +744,6 @@ class MahjongVision:
                 face = reference[y:y+tile_height, x:x+tile_width]
                 if not face.size:
                     continue
-                is_back = self._is_back(face)
-                if config["kind"] == "meld" and not is_back and normalize_face(face) is None:
-                    continue
                 observation = self._history.observe(name, tile["bbox"], face)
                 original_box = [
                     round(x * scale[0]), round(y * scale[1]),
@@ -717,6 +754,9 @@ class MahjongVision:
                     tile["bbox"] = original_box
                     visible_tiles.append(tile)
                     statistics["reused_tiles"] += 1
+                    continue
+                is_back = self._is_back(face)
+                if config["kind"] == "meld" and not is_back and normalize_face(face) is None:
                     continue
                 if (
                     incremental and config["kind"] == "river"
@@ -740,16 +780,19 @@ class MahjongVision:
                     if prediction is not None:
                         tile["classifier_score"] = prediction
                         tile["label"] = prediction["label"]
-                        tile["classification_source"] = "sight"
+                        tile["classification_source"] = "yolo"
                     if self.template_bank.ready:
                         match = self.template_bank.classify(face)
                         if (
-                            self.backend != "sight"
+                            self.backend != "model"
                             and config["kind"] == "meld"
                             and match.label is not None
                             and match.score < VISION_CONFIG["meld_match_score_threshold"]
                         ):
                             match = replace(match, label=None, reason="low_meld_template_score")
+                        if (self.backend == "hybrid" and config["kind"] in {"river", "meld"}
+                                and match.label in VISION_CONFIG["hybrid_verify_labels"]):
+                            match = replace(match, label=None, reason="template_requires_model_verification")
                         tile["template_score"] = match.as_dict()
                         statistics["template_calls"] += 1
                         if (
@@ -802,7 +845,11 @@ class MahjongVision:
                 "pending_boxes": pending_boxes, "diagnostics": diagnostics,
             }
 
+        if self.backend == "hybrid":
+            self._review_melds(reference, result_regions, scale, now, statistics, incremental=incremental)
         if model_requests:
+            model_requests = [request for request in model_requests
+                              if request[1].get("label") is None and request[0].model_attempt_at < now]
             model_requests.sort(key=lambda request: request[0].model_attempt_at)
             budget = max(0, VISION_CONFIG["hybrid_max_tiles_per_frame"]-statistics["model_tiles"])
             requests = model_requests[:budget]
@@ -816,7 +863,8 @@ class MahjongVision:
                 observation.model_attempt_at = now
                 tile["classifier_score"] = prediction
                 tile["label"] = prediction["label"]
-                tile["classification_source"] = "sight_fallback"
+                verification = tile.get("template_score", {}).get("reason") == "template_requires_model_verification"
+                tile["classification_source"] = "yolo_verified" if verification else "yolo_fallback"
                 self._history.remember(observation, self._classification(tile), now)
             statistics["model_tiles"] += len(requests)
         if self.backend == "hybrid":
@@ -856,6 +904,17 @@ class MahjongVision:
         keep = set()
         for start in range(len(ordered)-3):
             group = ordered[start:start+4]
+            axis = int(vertical)
+            cross = 1-axis
+            adjacent = all(
+                second[axis]-first[axis]-first[axis+2] <= .75*max(first[axis+2], second[axis+2])
+                and abs((first[cross]+first[cross+2]/2)-(second[cross]+second[cross+2]/2))
+                    <= .75*max(first[cross+2], second[cross+2])
+                for first, second in zip((tile['bbox'] for tile in group),
+                                         (tile['bbox'] for tile in group[1:]))
+            )
+            if not adjacent:
+                continue
             faces = [tile.get("label") for tile in group if not tile.get("is_back")]
             faces = ["5"+face[1:] if face and face.startswith("0") else face for face in faces]
             if len(faces) == 2 and faces[0] is not None and faces[0] == faces[1]:
@@ -896,7 +955,8 @@ class MahjongVision:
         statistics["template_calls"] += len(faces)
         accepted = [match for match in matches if match.label is not None]
         labels = {match.label for match in accepted}
-        if len(accepted) >= 2 and len(labels) == 1:
+        verification = self.backend == "hybrid" and bool(labels.intersection(VISION_CONFIG["hybrid_verify_labels"]))
+        if len(accepted) >= 2 and len(labels) == 1 and not verification:
             best = max(accepted, key=lambda match: match.score)
             result.update(label=best.label, complete=True, template_score=best.as_dict())
         elif (self.tile_classifier is not None
@@ -908,7 +968,8 @@ class MahjongVision:
             observation.model_attempt_at = now
             statistics["model_tiles"] += 1
             result.update(label=prediction["label"], complete=prediction["label"] is not None,
-                          classifier_score=prediction)
+                          classifier_score=prediction,
+                          classification_source="yolo_verified" if verification else "yolo_fallback")
         self._history.remember(observation, {key: value for key, value in result.items() if key not in {"seat", "bbox"}}, now)
         return self._confirm_offer(result, incremental)
 
@@ -923,6 +984,61 @@ class MahjongVision:
         self._last_offer = key if result["label"] is not None else None
         result["complete"] = result["label"] is not None and (not incremental or self._offer_label_frames >= 2)
         return result
+
+    def _review_melds(self, reference, regions, scale, now, statistics, *, incremental=True):
+        """Review failed or contradictory meld labels from observed faces, never rule guesses."""
+        from ..analysis.yakuman.evaluator import _self_melds
+
+        budget = min(3, VISION_CONFIG["hybrid_max_tiles_per_frame"]-statistics["model_tiles"])
+        if budget < 2:
+            return
+        requests = []
+        for name, region in regions.items():
+            if region["kind"] != "meld" or not region.get("complete", True):
+                continue
+            unknowns = any(tile.get("label") is None and not tile.get("is_back") for tile in region["tiles"])
+            if not unknowns:
+                try:
+                    _self_melds(region, vertical=name in {"meld_right", "meld_left"})
+                    continue
+                except ValueError:
+                    pass  # Contradictory labels invalidate the cached classification.
+            for tile in region["tiles"]:
+                if (tile.get("is_back") or tile.get("meld_review_checked")
+                        or (unknowns and tile.get("label") is not None)):
+                    continue
+                bbox = [round(tile["bbox"][i]/scale[i % 2]) for i in range(4)]
+                observation = self._history.current(name, bbox)
+                if observation is None or (unknowns and not observation.model_attempt_at) or (incremental and (
+                        observation.stable_frames < VISION_CONFIG["hybrid_stable_frames"]
+                        or now-observation.model_attempt_at < VISION_CONFIG["hybrid_retry_seconds"])):
+                    continue
+                requests.append((observation.model_attempt_at, name, tile, observation, bbox))
+        if not requests:
+            return
+        _, name, tile, observation, (x, y, width, height) = min(requests, key=lambda item: item[0])
+        face = reference[y:y+height, x:x+width]
+        rotation = REGIONS[name].get("rotation", 0)
+        upright = np.ascontiguousarray(np.rot90(face, rotation//90))
+        views = surface_views(upright)[:budget]
+        observation.model_attempt_at = now
+        # Seat orientation fixes ordinary tiles. Only a physically sideways tile
+        # needs the two quarter-turn possibilities; don't maximize arbitrary views.
+        angles = (90, 270) if upright.shape[1] > 1.2*upright.shape[0] else (0,)
+        if len(views) < 2:
+            return
+        predictions = self.tile_classifier.classify_many(views, [angles]*len(views))
+        if len(predictions) != len(views):
+            raise VisionError("副露牌面复核返回数量与请求数量不一致。")
+        statistics["model_tiles"] += len(views)
+        candidates = {prediction.get("candidate", prediction.get("label")) for prediction in predictions}
+        accepted = [prediction for prediction in predictions if prediction.get("label") is not None]
+        tile["meld_classifier_score"] = {"views": predictions}
+        if len(candidates) == 1 and None not in candidates and len(accepted) >= 2:
+            best = max(accepted, key=lambda prediction: prediction["score"])
+            tile.update(label=best["label"], classifier_score=best,
+                        classification_source="yolo_meld_review", meld_review_checked=True)
+        self._history.remember(observation, self._classification(tile), now)
 
     def _review_conflicts(self, reference, regions, scale, now, statistics):
         counts = {}
@@ -939,7 +1055,7 @@ class MahjongVision:
             for tile in region["tiles"]:
                 label=tile.get("label")
                 canonical="5"+label[1:] if label and label.startswith("0") else label
-                if counts.get(canonical,0)<=4 or tile.get("conflict_checked") or tile.get("classification_source","").startswith("sight"):continue
+                if counts.get(canonical,0)<=4 or tile.get("conflict_checked") or tile.get("classification_source","").startswith("yolo"):continue
                 bbox=[round(tile["bbox"][i]/scale[i%2]) for i in range(4)]
                 observation=self._history.current(name,bbox)
                 if observation is None:continue
@@ -962,7 +1078,7 @@ class MahjongVision:
         if len(candidates)==1 and None not in candidates and accepted:
             tile["conflict_checked"]=True
             tile["label"]=accepted[0]["label"]
-            tile["classification_source"]="sight_conflict_check"
+            tile["classification_source"]="yolo_conflict_check"
         self._history.remember(observation,self._classification(tile),now)
         observation.model_attempt_at=now
         statistics["model_tiles"]+=len(predictions)
@@ -971,7 +1087,7 @@ class MahjongVision:
     def _classification(tile):
         return {
             key: tile[key]
-            for key in ("label", "is_back", "template_score", "classifier_score", "classification_source", "conflict_checked", "conflict_classifier_score")
+            for key in ("label", "is_back", "template_score", "classifier_score", "classification_source", "conflict_checked", "conflict_classifier_score", "meld_review_checked", "meld_classifier_score")
             if key in tile
         }
 

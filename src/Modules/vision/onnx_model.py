@@ -1,4 +1,4 @@
-"""Local ViT inference with optional system CUDA and a CPU fallback."""
+"""Local ONNX inference with optional system CUDA and a CPU fallback."""
 
 import json
 import logging
@@ -6,19 +6,15 @@ import os
 import ctypes
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
-
-
 LOGGER = logging.getLogger(__name__)
 
 
-class OnnxSightModel:
+class OnnxTileModel:
     def __init__(self, directory, device="auto"):
         import onnxruntime as ort
 
         if device not in ("auto", "cpu", "cuda", "cuda:0"):
-            raise ValueError("sight_device 必须是 auto、cpu 或 cuda。")
+            raise ValueError("模型设备必须是 auto、cpu 或 cuda。")
         directory = Path(directory)
         self.preprocessing = json.loads((directory/"preprocessor_config.json").read_text(encoding="utf-8"))
         config = json.loads((directory/"config.json").read_text(encoding="utf-8"))
@@ -81,29 +77,13 @@ class OnnxSightModel:
         return True
 
     def preprocess(self, images):
-        config = self.preprocessing
-        tensors = []
-        for image in images:
-            value = Image.fromarray(image)
-            if config.get("do_resize", True):
-                size = config["size"]
-                value = value.resize((size["width"], size["height"]), resample=config.get("resample", 2))
-            value = np.asarray(value, dtype=np.float32)
-            if config.get("do_rescale", True):
-                value = value*config.get("rescale_factor", 1/255)
-            if config.get("do_normalize", True):
-                mean = np.asarray(config["image_mean"], dtype=np.float32)
-                std = np.asarray(config["image_std"], dtype=np.float32)
-                if np.any(std <= 0):
-                    raise ValueError("模型 image_std 必须大于 0。")
-                value = (value-mean)/std
-            tensors.append(value.transpose(2, 0, 1))
-        return np.ascontiguousarray(tensors, dtype=np.float32)
+        """Subclasses implement preprocessing to match their training pipeline."""
+        raise NotImplementedError("单牌模型必须实现对应的预处理。")
 
     def predict(self, images):
         tensor = self.preprocess(images)
         try:
-            logits = self.session.run(None, {self.input_name: tensor})[0]
+            output = self.session.run(None, {self.input_name: tensor})[0]
         except self._runtime_errors as error:
             if self.device == "cpu":
                 raise
@@ -111,8 +91,6 @@ class OnnxSightModel:
             self.session.set_providers(["CPUExecutionProvider"])
             self.device = "cpu"
             self.fallback_reason = str(error)
-            logits = self.session.run(None, {self.input_name: tensor})[0]
-        logits = logits-logits.max(axis=-1, keepdims=True)
-        probabilities = np.exp(logits)
-        return probabilities/probabilities.sum(axis=-1, keepdims=True)
+            output = self.session.run(None, {self.input_name: tensor})[0]
+        return output
 

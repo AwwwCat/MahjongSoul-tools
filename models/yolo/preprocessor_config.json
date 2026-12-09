@@ -1,0 +1,13 @@
+{
+  "size": {
+    "width": 224,
+    "height": 224
+  },
+  "padding_rgb": [
+    114,
+    114,
+    114
+  ],
+  "rescale_factor": 0.00392156862745098,
+  "output_probabilities": true
+}

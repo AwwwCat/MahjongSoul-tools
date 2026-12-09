@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 
 import cv2
@@ -57,8 +58,18 @@ def _face_quad(normalized: np.ndarray, threshold: float, minimum_area: float):
     polygon = cv2.approxPolyDP(
         hull, FACE_PARAMETERS["polygon_epsilon"] * perimeter, True
     ).reshape(-1, 2)
+    if len(polygon) in (5, 6):
+        # Small projected faces can retain a rounded corner as an extra vertex.
+        # Keep the largest observed quadrilateral, rather than dropping a long
+        # face edge while simplifying a tiny rounded corner.
+        simplified = max((polygon[list(indices)] for indices in combinations(range(len(polygon)), 4)),
+                         key=cv2.contourArea)
+        if cv2.contourArea(simplified) >= .85 * cv2.contourArea(hull):
+            polygon = simplified
     area = cv2.contourArea(polygon) / (normalized.shape[0] * normalized.shape[1])
-    if len(polygon) != 4 or area < minimum_area:
+    hull_area = cv2.contourArea(hull) / (normalized.shape[0] * normalized.shape[1])
+    if len(polygon) != 4 or (area < minimum_area and (
+            hull_area < minimum_area or area < .85*hull_area)):
         return None
 
     points = polygon.astype(np.float32)
@@ -87,8 +98,7 @@ def face_surface_mask(image: np.ndarray) -> np.ndarray:
     )
 
 
-def normalize_face(image: np.ndarray) -> np.ndarray | None:
-    """Rectify a tile's white face and normalize its colored glyph."""
+def _normalized_surface(image: np.ndarray):
     if image.ndim != 3 or image.shape[2] != 3 or image.size == 0:
         return None
     if min(image.shape[:2]) < FACE_PARAMETERS["minimum_crop_side"]:
@@ -117,6 +127,39 @@ def normalize_face(image: np.ndarray) -> np.ndarray | None:
         )
     if quad is None:
         return None
+    return normalized, quad
+
+
+def surface_views(image: np.ndarray) -> list[np.ndarray]:
+    """Trim only the observed thick body edge, without warping the tile glyph."""
+    surface = _normalized_surface(image)
+    if surface is None:
+        return []
+    _, quad = surface
+    height, width = image.shape[:2]
+    margins = [int(quad[:, 0].min()), int(quad[:, 1].min()),
+               width-1-int(quad[:, 0].max()), height-1-int(quad[:, 1].max())]
+    side = int(np.argmax(margins))
+    views = []
+    seen = set()
+    for fraction in (1/3, 1/2, 2/3):
+        edges = [0, 0, width, height]
+        trim = round(margins[side]*fraction)
+        edges[side] += trim if side < 2 else -trim
+        left, top, right, bottom = edges
+        view = image[top:bottom, left:right]
+        if tuple(edges) not in seen and min(view.shape[:2]) >= FACE_PARAMETERS["minimum_crop_side"]:
+            views.append(view)
+            seen.add(tuple(edges))
+    return views
+
+
+def normalize_face(image: np.ndarray) -> np.ndarray | None:
+    """Rectify a tile's white face and normalize its colored glyph."""
+    surface = _normalized_surface(image)
+    if surface is None:
+        return None
+    normalized, quad = surface
 
     width, height = FACE_PARAMETERS["warp_size"]
     destination = np.array(
