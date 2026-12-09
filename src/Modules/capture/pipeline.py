@@ -5,7 +5,7 @@ from threading import Event, Lock
 from PySide6.QtCore import QThread, Signal
 
 from ..analysis import AnalysisEngine, AnalysisResult
-from ..analysis.strategy_log import StrategyLog
+from ..analysis.table_log import TableEventLog
 from ..control import ControlAdapter, ControlResult
 from ..vision import MahjongVision
 from .window import CapturePending, WindowCapture
@@ -90,7 +90,7 @@ class CapturePipeline(QThread):
     def run(self):
         trace = None if self._strategy_log is False else self._strategy_log
         if trace is None and self._strategy_log is not False:
-            trace = StrategyLog(warning=self.capture_waiting.emit)
+            trace = TableEventLog(warning=self.capture_waiting.emit)
         try:
             capture = self._capture_factory(self.hwnd)
             vision = self._vision_factory()
