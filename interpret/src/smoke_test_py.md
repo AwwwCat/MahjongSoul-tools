@@ -15,4 +15,4 @@
 
 ## 约束
 
-这不是实战准确率验证，不产生真实游戏操作。Qt offscreen 环境可用于自动验证。输出由调用者指定到 tests/output，不放在 build。ONNX 模型按配置优先使用系统 CUDA，运行库不可用时回退 CPU；不会联网下载权重。
+这不是实战准确率验证，不产生真实游戏操作。Qt offscreen 环境可用于自动验证。输出由调用者指定到 tests/output，不放在 build。单牌分类由 classifier.create_tile_classifier 统一构造，默认 YOLO/CPU；按配置可尝试系统 CUDA，运行库不可用时回退 CPU；不会联网下载权重。

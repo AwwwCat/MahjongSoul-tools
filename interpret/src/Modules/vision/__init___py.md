@@ -22,4 +22,4 @@
 
 ## 6. Notes and Constraints
 
-导入本包会加载 OpenCV、NumPy 和配置；可选 sight 模型只在后端为 `sight` 时延迟加载。
+导入本包会加载 OpenCV、NumPy 和配置；YOLO 只在 hybrid/model 后端延迟加载，旧 sight 后端名称仅为 model 的兼容别名。

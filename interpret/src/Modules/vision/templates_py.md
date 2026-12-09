@@ -16,13 +16,19 @@
 4. 对每种标签取最高方向分，再比较最佳与次佳标签。
 5. 分数低于阈值或 margin 不足时返回未接受。白板还要求 `is_blank_face()` 检查归一化特征中明显墨迹比例足够低；有文字或手指残影时，即使 white 排名最高也以 `nonblank_white_candidate` 拒绝。否则返回 `TemplateMatch`。
 
+### v0.2.007 小牌面与模型复核裁片
+
+`_face_quad` 的原始近似轮廓有五或六点时，在这些实际轮廓点中枚举四点组合，选择面积最大的四边形；必须保留至少 85% 原凸包面积才使用。原表面比例和四点唯一性仍校验，不把任意轮廓强行变成矩形，也不外推不存在的角。四边形面积因近似略低于配置下限时，仅允许实际凸包达到原下限且四边形保留至少85%凸包的情况，解决旁家小牌面的量化面积损失；实际浅色证据不足仍拒绝。实机对家横牌的小圆角原先留下五点，右家斜牌的实际凸包约51.6%、近似四边形约46.7%，都可能在分类前丢牌。
+
+`_normalized_surface` 汇总原来的输入、浅色表面、背景归一化和四边形检查，返回归一化图与四角，失败返回 None。`normalize_face` 继续按原固定尺寸生成模板特征；新增 `surface_views` 根据同一四角确定牌面外最大的一侧厚边，在该侧逐步裁去已观察到外边距的三分之一、二分之一、三分之二，保留完整字形和原图透视，不把微小斜牌拉伸成失真的字符。返回最多三个 BGR 视图；相同边界去重，小于 minimum_crop_side 的视图拒绝。没有足够不同视图时模型复核不能接受。此函数只服务失败或矛盾副露，不改变普通模型输入。
+
 ## 4. 重要接口与变量
 
-`TemplateMatch` 保存标签、分数、margin、候选、原因与方向。`TileTemplateBank` 管理模板加载、完整性状态和分类。`face_surface_mask()` 返回未经白平衡的浅色表面布尔掩码；`is_blank_face()` 根据 `blank_ink_min_channel`、`blank_max_ink_fraction` 判断特征是否空白，模板和 sight 共用。`_face_quad()`、`normalize_face()` 和 `classify()` 是主要算法阶段。
+`TemplateMatch` 保存标签、分数、margin、候选、原因与方向。`TileTemplateBank` 管理模板加载、完整性状态和分类。`face_surface_mask()` 返回未经白平衡的浅色表面布尔掩码；`is_blank_face()` 根据 `blank_ink_min_channel`、`blank_max_ink_fraction` 判断特征是否空白，供模板白板检查使用。`_face_quad()`、`normalize_face()` 和 `classify()` 是主要算法阶段。
 
 ## 5. 调用关系
 
-`MahjongVision` 使用模板库作为主后端或 sight 低置信度回退；`vision.__main__` 可选择牌肤。
+`MahjongVision` 使用模板库作为主后端或 单牌模型低置信度回退；`vision.__main__` 可选择牌肤。
 
 ## 6. 约束与边界
 

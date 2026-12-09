@@ -27,3 +27,7 @@
 ## 6. Notes and Constraints
 
 仅支持 Windows。窗口标题变化会被视为不再匹配，用户需要重新选择；枚举错误会向上抛出 `OSError`。
+
+## v0.2.004 激活已运行窗口
+
+activate_window(handle) 校验目标存在且可见，最小化时使用 SW_RESTORE 恢复，再调用 SetForegroundWindow；系统拒绝且实际前台仍不是目标时明确报 OSError。正常窗口不改尺寸、不启动新进程、不修改保存标题。MainWindow 只在点击启动工具时调用，不在后台定时抢焦点。

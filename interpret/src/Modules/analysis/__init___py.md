@@ -6,15 +6,15 @@
 
 ## 2. 依赖与输入
 
-依赖推荐器、`validation.py` 和 mahjong。役满配置来自 `analysis.yakuman`，确认帧数来自根配置 `analysis.validation_stable_frames`。构造时可注入推荐器与 `stable_frames`，`analyze()` 接收 `VisionResult` 或结构兼容对象。
+依赖推荐器、`validation.py` 和 mahjong。役满配置来自 `analysis.yakuman`，确认帧数来自根配置 `analysis.validation_stable_frames`，短暂牌河等待上限来自 `analysis.validation_max_pending_frames`（默认 2，0 关闭）。构造时可注入推荐器与 `stable_frames`，`analyze()` 接收 `VisionResult` 或结构兼容对象。
 
 ## 3. 执行流程
 
 1. 导入分析模块时加载已安装的役满推荐包。
 2. `AnalysisEngine` 初始化时加载一次役满配置并创建推荐器。
 3. 每帧由 validate_position 检查未知牌、几何完整性、副露、精确手牌张数及四张上限。默认完整模式要求十个区域；构造 hand_only=True 时只要求 hand/draw/meld_self，visible 为空，不把缺少旁家信息伪装成完整局面。
-4. 校验失败立即 `reset()`，返回 `recommendation=None`、`decision_ready=False` 与中文等待原因，不保留旧建议供执行。
-5. 相同牌面 key 连续达到默认三帧后才计算；变化时重新确认。5 FPS 下至少等待约 400 ms，不含实际识别耗时。
+4. 校验失败始终返回 recommendation=None、decision_ready=False，并清除已计算建议。通常 reset；仅完整模式已有待确认 key，当前所有完整区域与旧 key 完全相同、只有牌河因 pending_tiles 等待稳定、已输出连续前缀与旧 key 相同，且没有其他遮挡诊断时，最多保留两帧确认进度。图像尺寸、手牌、副露或已知牌名变化、未知牌、缺区、真实遮挡及超时等待均重置。等待帧不增加有效确认数，恢复后仍先严格校验当前完整局面。
+5. 相同完整牌面 key 达到默认三次有效确认后才计算；通常要求连续，仅允许上述有界的短暂牌河等待间隔。变化时重新确认。5 FPS 下至少等待约 400 ms，不含实际识别耗时。
 6. 新确认的 key 调用推荐器数字接口，输出牌必须属于当前暗手。相同 key 后续帧复用推荐，不重复计算。
 7. 返回 `AnalysisResult`：`decision_ready` 表示结构和稳定检查已通过，`decision_updated` 仅新计算时为真，`status` 给出等待或建议原因。已和牌时可通过输入检查但没有切牌。
 8. `_draw_budget` 在自家牌河几何完整、slot 合法且连续时，用配置自摸上限减去可确认的自家弃牌数，最低为零；只看格子，不依赖历史牌名。未知、遮挡或非法格子时返回 None 沿用配置，不阻塞自家牌模式。预算参与推荐缓存 key，但不重置自家牌三帧确认，避免历史牌河抖动导致一直等待。这是巡目上限近似，不是读取真实牌墙。
@@ -24,13 +24,13 @@
 
 `_stabilize_target` 检查主要显示目标持有回合与候选连续回合，默认 3/2。multi_route 下 allow_target_switch=False 只能稳定显示标签，实际综合切牌与综合 score 不变；提示明确说明仍考虑全部路线。只有 focused 对照模式会重新按原目标选切牌。原显示目标在副露下不再可能时立即更新。
 
-回合计数使用排序后的自家暗手和固定副露，不使用历史牌河标签、预算或全帧次数。只有合法十三张等待形态（扣除副露组数）才分隔同手牌的下一回合；未知/动画帧仅重置稳定缓存，不计新回合。同一待切手牌的多帧或预算更新不累计换线次数。reset_target 同时清空候选、计数与手牌基线；普通成型但尚无和牌按钮不会清空本局目标。
+回合计数使用排序后的自家暗手和固定副露，不使用历史牌河标签、预算或全帧次数。只有合法十三张等待形态（扣除副露组数）才分隔同手牌的下一回合；未知/动画帧不计新回合；稳定缓存按上述保守等待规则保留或重置。同一待切手牌的多帧或预算更新不累计换线次数。reset_target 同时清空候选、计数与手牌基线；普通成型但尚无和牌按钮不会清空本局目标。
 
 ## 4. 重要类、函数与变量
 
 `strategy_state` 属性返回独立字典，含已确认目标、已持有自己回合、最低持有回合、候选目标、连续候选回合及要求确认回合，供日志解释使用。日志不直接读取或修改引擎内部变量，修改返回字典不会影响策略。
 
-`AnalysisResult` 的 `discard_tile` 与 `discard_label` 在未确认时安全返回 None。`_pending_key`、`_stable_count` 记录连续确认，`_accepted_key`、`_recommendation` 记录已计算状态。`reset()` 可由管线在采集/视觉异常后调用，清空建议并重新等待。
+`AnalysisResult` 的 `discard_tile` 与 `discard_label` 在未确认时安全返回 None。`_can_resume_pending` 只验证是否可保留进度，不能生成可执行快照。`_pending_key`、`_stable_count` 记录有效确认，`_pending_gaps` 限制连续等待帧数，`_accepted_key`、`_recommendation` 记录已计算状态。`reset()` 可由管线在采集/视觉异常后调用，清空建议并重新等待。
 
 ## 5. 调用关系
 

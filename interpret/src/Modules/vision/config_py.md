@@ -1,5 +1,7 @@
 # config.py
 
+tile_model 缺省且仅支持 yolo，旧 sight 专用的模型名、设备、批大小、阈值已清理。YOLO 默认 yolo_device=cpu、yolo_batch_size=16、yolo_confidence_threshold=0.8；不复用旧模型的阈值，修改后需重启软件。
+
 v0.2.0 路径适配：复用 runtime_paths 的项目根，源码模式读取项目目录，冻结程序读取 exe 旁的配置、模型和模板；不依赖当前工作目录或打包内部目录。
 
 ## 1. 职责
@@ -8,7 +10,7 @@ v0.2.0 路径适配：复用 runtime_paths 的项目根，源码模式读取项�
 
 ## 2. 依赖与输入
 
-依赖 JSON 和 Path。输入包括模板阈值、参考尺寸、识别后端、sight 模型参数、区域覆盖和牌面预处理参数。
+依赖 JSON 和 Path。输入包括模板阈值、参考尺寸、识别后端、YOLO 模型参数、区域覆盖和牌面预处理参数。
 
 ## 3. 执行流程
 
@@ -24,7 +26,7 @@ v0.2.0 路径适配：复用 runtime_paths 的项目根，源码模式读取项�
 
 ## 5. 调用关系
 
-`detector.py`、`templates.py` 和 `sight_classifier.py` 在导入时读取 `VISION_CONFIG`。
+`detector.py`、`templates.py` 和 `classifier.py` 在导入时读取 `VISION_CONFIG`。
 
 ## 6. 约束与边界
 
@@ -32,7 +34,7 @@ v0.2.0 路径适配：复用 runtime_paths 的项目根，源码模式读取项�
 
 ## 连续帧与混合分类参数
 
-- `classifier_backend`：`template`、`hybrid`、`sight`。缺省兼容旧配置，仍为 `template`；当前根配置明确启用 `hybrid`。
+- `classifier_backend`：`template`、`hybrid`、`model`（旧名称 `sight` 仅为 `model` 的兼容别名）。缺省兼容旧配置，仍为 `template`；当前根配置明确启用 `hybrid`。
 - `hybrid_max_tiles_per_frame=3`：单帧模型最多处理的裁片张数。
 - `hybrid_stable_frames=2`：进入模型前要求连续稳定的帧数。
 - `hybrid_retry_seconds=1.0`：同一未知牌模型重试的最短间隔。
@@ -47,3 +49,7 @@ v0.2.0 路径适配：复用 runtime_paths 的项目根，源码模式读取项�
 `face_parameters.surface_min_channel=140` 要求浅色像素每个 BGR 通道达到下限；`surface_max_chroma=45` 限制最大与最小通道差；`surface_min_fraction=0.45` 要求裁片中符合条件的像素比例。检测器与模板预处理共用这些参数，先验证原始颜色，再做归一化，防止桌布被洗白。
 
 `river_recover_missing_slots` 仅允许恢复有牌体证据但缺少轮廓的格子，不再凭后方检测框强行补满中间空格。关闭恢复后，连续性检查仍生效。
+
+连续帧缓存新增 temporal_box_tolerance=6（参考像素）、temporal_brightness_tolerance=4（单通道整体偏移）、temporal_pixel_noise_tolerance=4（补偿后均值计算的像素噪声）。由检测器传给 TileHistory 校验；分类置信度不变，变化面积限制仍为 2%。
+
+新增 hybrid_verify_labels，默认 ["2m", "3m", "7m"]，只接受无重复的合法牌名列表。混合模式的牌河、副露与当前高亮来牌在模板命中这些牌名时强制模型复核；空列表可关闭专项复核。置信阈值未降低，手牌模板与纯模板后端不受该名单影响。
