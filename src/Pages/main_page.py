@@ -34,6 +34,7 @@ from .function_page import FunctionPage
 from .home_page import HomePage
 from .more_page import MorePage
 from .setting_page import SettingPage
+from .window_picker import activate_window
 from .widgets import (
     ART_DIR,
     THEME,
@@ -376,6 +377,12 @@ class MainWindow(QWidget):
         if self._capture_pipeline is not None:
             return
 
+        try:
+            activate_window(self._capture_target[0])
+        except OSError as error:
+            self._home.set_capture_running(False)
+            self._home.set_capture_info(0, 0, str(error))
+            return
         self._start_capture_pipeline(minimize=self._run_minimized)
 
     def _start_capture_pipeline(self, minimize=False):
@@ -398,7 +405,8 @@ class MainWindow(QWidget):
             self.showMinimized()
 
     def _vision_regions(self):
-        return ("hand", "draw", "meld_self", "river_self", "river_right", "river_top", "river_left") if self._hand_only else None
+        return ("hand", "draw", "meld_self", "river_self", "river_right", "river_top", "river_left",
+                "meld_right", "meld_top", "meld_left") if self._hand_only else None
 
     def _on_capture_frame(self, update):
         state = "鼠标控制已开启" if self._control.enabled else "鼠标控制已关闭"

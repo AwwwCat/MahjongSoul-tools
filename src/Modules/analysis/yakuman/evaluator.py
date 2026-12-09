@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
-from itertools import combinations
+from itertools import combinations, combinations_with_replacement
 from typing import Iterable, Sequence
 
 from mahjong.shanten import Shanten
@@ -45,6 +45,10 @@ class _TargetProfile:
     acceptance_tiles: tuple[int, ...] = ()
     completed: bool = False
     impossible: bool = False
+    required_tiles: tuple[tuple[int, int], ...] = ()
+    pair_pool: tuple[int, ...] = ()
+    call_tiles: tuple[int, ...] = ()
+    suit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -81,32 +85,22 @@ class YakumanAdvisor:
         self.config = config or load_yakuman_config()
 
     def recommend_from_vision(self, vision_result) -> YakumanRecommendation:
-        regions = getattr(vision_result, "regions", None)
-        if not isinstance(regions, dict):
-            return _no_recommendation("视觉结果不包含可分析牌区。")
-        hand_region = regions.get("hand")
-        if not isinstance(hand_region, dict):
-            return _no_recommendation("未识别到自己的手牌。")
-
+        from ..validation import validate_position
         try:
-            concealed = _region_tile_ids(hand_region)
-            draw_region = regions.get("draw")
-            if isinstance(draw_region, dict):
-                concealed.extend(_region_tile_ids(draw_region))
-            melds = _self_melds(regions.get("meld_self"))
-            visible = _visible_tiles_outside_hand(regions)
+            position = validate_position(vision_result)
+            return self.recommend(position.concealed, melds=position.melds, visible=position.visible)
         except ValueError as error:
-            return _no_recommendation(str(error))
-
-        if not concealed:
-            return _no_recommendation("未识别到可用于分析的手牌。")
-        return self.recommend(concealed, melds=melds, visible=visible)
+            return _no_recommendation(f"等待牌面确认：{error}")
 
     def recommend(
         self,
         concealed: Sequence[int],
         melds: Iterable[MeldGroup] = (),
         visible: Sequence[int] = (),
+        *,
+        draws_remaining: int | None = None,
+        preferred_target: str | None = None,
+        allow_target_switch: bool = True,
     ) -> YakumanRecommendation:
         concealed_tuple = tuple(int(tile) for tile in concealed)
         meld_tuple = tuple(melds)
@@ -115,10 +109,11 @@ class YakumanAdvisor:
         _validate_tiles(visible_tuple)
         _validate_melds(meld_tuple)
 
-        if len(concealed_tuple) % 3 != 2:
+        if len(meld_tuple) > 4 or len(concealed_tuple) != 14 - 3 * len(meld_tuple):
             return _no_recommendation(
-                "当前需要 3n+2 张暗手牌（通常为摸牌后的 14 张）才能选择切牌。"
+                "待切牌时暗手牌应为 14 减去每组副露的 3 张，当前手牌不完整。"
             )
+        _validate_tiles(concealed_tuple + tuple(tile for meld in meld_tuple for tile in meld.tiles) + visible_tuple)
 
         current_state = _HandState(concealed_tuple, meld_tuple)
         if _normal_shanten(current_state.shape_counts) == Shanten.AGARI_STATE:
@@ -128,7 +123,10 @@ class YakumanAdvisor:
             )
             detail = "、".join(YAKUMAN_NAMES[target] for target in reached)
             suffix = f"：{detail}" if detail else ""
-            return _no_recommendation(f"当前手牌已经和牌，无需切牌{suffix}。")
+            if reached or not current_state.opened:
+                return _no_recommendation(f"当前手牌已经成型，等待游戏和牌提示{suffix}。")
+            # Open standard shapes may have no yaku. A real win button takes priority
+            # in the pipeline; otherwise retain a discard instead of waiting forever.
 
         own_visible = concealed_tuple + tuple(
             tile for meld in meld_tuple for tile in meld.tiles
@@ -136,7 +134,10 @@ class YakumanAdvisor:
         visible_counts = _counts(own_visible + visible_tuple)
         unknown_counts = tuple(max(0, 4 - count) for count in visible_counts)
         unseen_total = sum(unknown_counts)
-        draws_remaining = min(self.config.draws_remaining, unseen_total)
+        if draws_remaining is not None and (isinstance(draws_remaining, bool)
+                or not isinstance(draws_remaining, int) or draws_remaining < 0):
+            raise ValueError("剩余摸牌次数必须是非负整数。")
+        draws_remaining = min(self.config.draws_remaining if draws_remaining is None else draws_remaining, unseen_total)
         candidate_tiles = sorted(set(concealed_tuple))
         options = []
 
@@ -144,72 +145,277 @@ class YakumanAdvisor:
             remaining = list(concealed_tuple)
             remaining.remove(discard_tile)
             state = _HandState(tuple(remaining), meld_tuple)
-            estimates = []
-            for target_id in self.config.enabled_targets():
-                profile = _target_profile(target_id, state)
-                pon_tiles, chi_tiles = _call_acceptance_tiles(
-                    target_id,
-                    state,
-                    profile.acceptance_tiles,
-                )
-                draw_copies = sum(
-                    unknown_counts[tile] for tile in profile.acceptance_tiles
-                )
-                call_copies = sum(
-                    unknown_counts[tile] for tile in (*pon_tiles, *chi_tiles)
-                )
-                probability = _completion_probability(
-                    profile,
-                    unknown_counts,
-                    draws_remaining,
-                    call_copies,
-                    self.config.call_opportunity_weight,
-                )
-                preference = self.config.preference(target_id)
-                all_acceptance = tuple(
-                    sorted(set(profile.acceptance_tiles) | set(pon_tiles) | set(chi_tiles))
-                )
-                estimate = YakumanEstimate(
-                    target_id=target_id,
-                    name=YAKUMAN_NAMES[target_id],
-                    completion_probability=probability,
-                    preference_percent=preference,
-                    pursuit_probability=probability * preference / 100.0,
-                    draws_needed=profile.draws_needed,
-                    acceptance_tiles=all_acceptance,
-                    acceptance_copies=draw_copies + call_copies,
-                    draw_acceptance_tiles=profile.acceptance_tiles,
-                    pon_acceptance_tiles=pon_tiles,
-                    chi_acceptance_tiles=chi_tiles,
-                    draw_acceptance_copies=draw_copies,
-                    call_acceptance_copies=call_copies,
-                )
-                estimates.append(estimate)
-
+            estimates = _estimate_targets(state, unknown_counts, draws_remaining, self.config)
             options.append(
                 DiscardOption(
                     discard_tile=discard_tile,
-                    total_score=sum(item.pursuit_probability for item in estimates),
+                    total_score=_route_score(estimates),
                     normal_shanten=_normal_shanten(state.shape_counts),
                     targets=tuple(estimates),
                 )
             )
 
+        multi_route = self.config.selection_mode == "multi_route"
+        if multi_route:
+            has_value = any(option.total_score > 0 for option in options)
+            original_counts = _counts(concealed_tuple)
+            options.sort(key=lambda option: (
+                -option.total_score if has_value else -_structural_score(option.targets, self.config.structural_decay),
+                -_full_route_score(option.targets),
+                _shanten_sort_value(option.normal_shanten),
+                original_counts[option.discard_tile] == 3,
+                option.discard_tile,
+            ))
+            selected = options[0]
+            target_id = _display_target(selected.targets, preferred_target, allow_target_switch)
+            return YakumanRecommendation(
+                discard_tile=selected.discard_tile, score=selected.total_score,
+                reason=_multi_route_reason(selected, options, target_id, has_value, original_counts),
+                options=tuple(options), selected=selected, target_id=target_id, selection_mode="multi_route",
+            )
+        target_id, target_reason = _select_target(options, preferred_target, self.config.target_switch_ratio,
+                                                   self.config.target_distance_slack,
+                                                   self.config.target_switch_distance_gain, allow_target_switch)
+        original_counts = _counts(concealed_tuple)
         options.sort(
             key=lambda option: (
-                -option.total_score,
+                _target_distance(option.targets, target_id),
+                -_target_score(option.targets, target_id),
                 _shanten_sort_value(option.normal_shanten),
+                original_counts[option.discard_tile] == 3,
+                -option.total_score,
                 option.discard_tile,
             )
         )
         selected = options[0]
         return YakumanRecommendation(
             discard_tile=selected.discard_tile,
-            score=selected.total_score,
-            reason=_recommendation_reason(selected),
+            score=_target_score(selected.targets, target_id),
+            reason=_recommendation_reason(selected, target_id, target_reason, original_counts),
             options=tuple(options),
             selected=selected,
+            target_id=target_id,
         )
+
+    def evaluate_call(self, concealed, offered_tile, *, melds=(), visible=(), kind="pon",
+                      draws_remaining=None, offered_visible=False, preferred_target=None):
+        """Compare keeping the hand with an actual call followed by its best discard."""
+        concealed, melds, visible = tuple(concealed), tuple(melds), tuple(visible)
+        _validate_tiles(concealed)
+        _validate_tiles((offered_tile,))
+        _validate_melds(melds)
+        if len(concealed) != 13-3*len(melds) or len(melds) >= 4:
+            return False, "当前手牌不适合响应鸣牌。"
+        groups = _call_groups(concealed, offered_tile, kind)
+        if len(groups) != 1:
+            return False, "鸣牌组合不唯一或缺少所需手牌，跳过。"
+        remaining_visible = list(visible)
+        if offered_visible:
+            if offered_tile not in remaining_visible:
+                return False, "当前来牌不在已确认牌河中。"
+            remaining_visible.remove(offered_tile)
+        known = concealed + tuple(tile for meld in melds for tile in meld.tiles) + tuple(remaining_visible) + (offered_tile,)
+        _validate_tiles(known)
+        unknown = tuple(4-count for count in _counts(known))
+        budget = self.config.draws_remaining if draws_remaining is None else draws_remaining
+        if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
+            raise ValueError("剩余摸牌次数必须是非负整数。")
+        budget = min(budget, sum(unknown))
+        estimates = _estimate_targets(_HandState(concealed, melds), unknown, budget, self.config)
+        if (self.config.selection_mode == "focused" and preferred_target in CLOSED_ONLY_TARGETS
+                and _target_distance(estimates, preferred_target) < _IMPOSSIBLE_DISTANCE):
+            return False, f"保持已确认的{YAKUMAN_NAMES[preferred_target]}闭门路线，不为单次吃碰换目标。"
+        target, _ = _select_target((DiscardOption(-1, 0, None, estimates),), preferred_target,
+                                   self.config.target_switch_ratio, self.config.target_distance_slack,
+                                   self.config.target_switch_distance_gain)
+        before = _route_score(estimates) if self.config.selection_mode == "multi_route" else _target_score(estimates, target)
+        group = groups[0]
+        remaining = list(concealed)
+        companions = list(group)
+        companions.remove(offered_tile)
+        for tile in companions:
+            remaining.remove(tile)
+        after = self.recommend(remaining, melds=(*melds, MeldGroup(group, kind=kind)),
+                               visible=remaining_visible, draws_remaining=budget, preferred_target=target)
+        if after.selected is None or after.score <= before + max(1e-300, abs(before)*1e-9):
+            return False, "鸣牌后的最佳切牌没有提高役满路线评分，跳过。"
+        prefix = "多路线综合收益提高，" if self.config.selection_mode == "multi_route" else ""
+        return True, f"{prefix}{'碰' if kind == 'pon' else '吃'}牌后主要机会为{YAKUMAN_NAMES.get(after.target_id, '当前目标')}。"
+
+    def evaluate_kan(self, concealed, *, melds=(), offered_tile=None, visible=(),
+                     draws_remaining=None, preferred_target=None, offered_visible=False):
+        concealed, melds, visible = tuple(concealed), tuple(melds), tuple(visible)
+        _validate_tiles(concealed)
+        _validate_tiles(visible)
+        _validate_melds(melds)
+        if offered_tile is not None:
+            _validate_tiles((offered_tile,))
+        if len(melds) > 4:
+            return False, "副露数量不合法。"
+        candidates = _kan_options(concealed, melds, offered_tile)
+        if len(candidates) != 1:
+            return False, "杠牌对象不唯一或无法确认，跳过。"
+        kind, tile, index = candidates[0]
+        if (self.config.selection_mode == "focused" and kind != "ankan" and preferred_target in CLOSED_ONLY_TARGETS
+                and not _target_profile(preferred_target, _HandState(concealed, melds)).impossible):
+            return False, f"保持已确认的{YAKUMAN_NAMES[preferred_target]}闭门路线，跳过开门杠。"
+        remaining, after_melds, visible_after = list(concealed), list(melds), list(visible)
+        if kind == "kakan":
+            remaining.remove(tile)
+            after_melds[index] = MeldGroup((tile,)*4, opened=True, kind="kan")
+        else:
+            for _ in range(4 if kind == "ankan" else 3):
+                remaining.remove(tile)
+            after_melds.append(MeldGroup((tile,)*4, opened=kind != "ankan", kind="kan"))
+            if kind == "daiminkan" and offered_visible:
+                if tile not in visible_after:
+                    return False, "来牌不在已确认牌河中。"
+                visible_after.remove(tile)
+        known = tuple(remaining) + tuple(t for meld in after_melds for t in meld.tiles) + tuple(visible_after)
+        _validate_tiles(known)
+        unknown = tuple(4-count for count in _counts(known))
+        budget = self.config.draws_remaining if draws_remaining is None else draws_remaining
+        if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
+            raise ValueError("剩余摸牌次数必须是非负整数。")
+        budget = min(budget, sum(unknown))
+        if len(concealed) == 14-3*len(melds):
+            before_rec = self.recommend(concealed, melds, visible, draws_remaining=budget, preferred_target=preferred_target)
+            target, before = before_rec.target_id, before_rec.score
+        else:
+            estimates = _estimate_targets(_HandState(concealed, melds), unknown, budget, self.config)
+            target, _ = _select_target((DiscardOption(-1, 0, None, estimates),), preferred_target,
+                                       self.config.target_switch_ratio, self.config.target_distance_slack,
+                                       self.config.target_switch_distance_gain)
+            before = _route_score(estimates) if self.config.selection_mode == "multi_route" else _target_score(estimates, target)
+        estimates_after = _estimate_targets(_HandState(tuple(remaining), tuple(after_melds)), unknown, budget, self.config)
+        after_target, _ = _select_target((DiscardOption(-1, 0, None, estimates_after),), target,
+                                        self.config.target_switch_ratio, self.config.target_distance_slack,
+                                        self.config.target_switch_distance_gain)
+        after = _route_score(estimates_after) if self.config.selection_mode == "multi_route" else _target_score(estimates_after, after_target)
+        tolerance = max(1e-300, abs(before)*1e-9)
+        if kind == "ankan" and after+tolerance >= before:
+            return True, f"暗杠{tile_display(tile)}，保留闭门结构，补牌后继续{YAKUMAN_NAMES.get(after_target, '普通效率')}。"
+        if after > before+tolerance:
+            return True, f"{'加杠' if kind == 'kakan' else '明杠'}{tile_display(tile)}推进{YAKUMAN_NAMES.get(target, '当前路线')}。"
+        return False, "杠牌会损害当前路线或收益不足，跳过。"
+
+
+
+def _estimate_targets(state, unknown_counts, draws_remaining, config):
+    estimates = []
+    for target_id in config.enabled_targets():
+        profile = _target_profile(target_id, state)
+        pon_tiles, chi_tiles = _call_acceptance_tiles(
+            target_id,
+            state,
+            profile.acceptance_tiles,
+        )
+        draw_copies = sum(
+            unknown_counts[tile] for tile in profile.acceptance_tiles
+        )
+        call_copies = sum(
+            unknown_counts[tile] for tile in (*pon_tiles, *chi_tiles)
+        )
+        probability = _completion_probability(
+            replace(profile, call_tiles=(*pon_tiles, *chi_tiles)),
+            unknown_counts,
+            draws_remaining,
+            call_copies,
+            config.call_opportunity_weight,
+        )
+        preference = config.preference(target_id)
+        core = _core_profile(target_id, state, profile)
+        if core.suit is not None:
+            profile = _best_chuuren_profile(state.counts, junsei=False, suit_choice=core.suit)
+            probability = _completion_probability(profile, unknown_counts, draws_remaining, 0, config.call_opportunity_weight)
+        core_pon, core_chi = _call_acceptance_tiles(target_id, state, core.acceptance_tiles)
+        core_probability = _completion_probability(replace(core, call_tiles=(*core_pon, *core_chi)),
+                                                   unknown_counts, draws_remaining, 0, config.call_opportunity_weight)
+        support = 0.0
+        if core.suit is not None:
+            offset = core.suit*9
+            support = .1*sum(state.counts[offset+rank] > 0 for rank in range(1, 8))/7
+        route_value = (core_probability*(1+support) + (probability if core.completed else 0.0))*preference/100
+        all_acceptance = tuple(
+            sorted(set(profile.acceptance_tiles) | set(pon_tiles) | set(chi_tiles))
+        )
+        estimate = YakumanEstimate(
+            target_id=target_id,
+            name=YAKUMAN_NAMES[target_id],
+            completion_probability=probability,
+            preference_percent=preference,
+            pursuit_probability=probability * preference / 100.0,
+            draws_needed=profile.draws_needed,
+            acceptance_tiles=all_acceptance,
+            acceptance_copies=draw_copies + call_copies,
+            draw_acceptance_tiles=profile.acceptance_tiles,
+            pon_acceptance_tiles=pon_tiles,
+            chi_acceptance_tiles=chi_tiles,
+            draw_acceptance_copies=draw_copies,
+            call_acceptance_copies=call_copies,
+            core_draws_needed=0 if core.completed else core.draws_needed,
+            core_probability=core_probability,
+            route_value=route_value if config.selection_mode == "multi_route" else None,
+            core_details=_core_details(target_id, state, core),
+        )
+        estimates.append(estimate)
+
+    return tuple(estimates)
+
+
+def _core_profile(target_id, state, full_profile):
+    """Honor yakuman cores do not reward unrelated ordinary melds early."""
+    if full_profile.impossible:
+        return full_profile
+    if target_id in {"chuuren_poutou", "junsei_chuuren_poutou"}:
+        plans = []
+        for suit in range(3):
+            terminals = (suit*9, suit*9+8)
+            missing = tuple((tile, 3-state.counts[tile]) for tile in terminals if state.counts[tile] < 3)
+            plans.append(_TargetProfile(sum(amount for _, amount in missing), tuple(tile for tile, _ in missing),
+                                        completed=not missing, required_tiles=missing, suit=suit))
+        return min(plans, key=lambda plan: (plan.draws_needed, -sum(state.counts[plan.suit*9:plan.suit*9+9])))
+    if target_id == "daisangen":
+        demands = [(tuple(sorted(DRAGONS)), None)]
+    elif target_id == "daisuushii":
+        demands = [(tuple(sorted(WINDS)), None)]
+    elif target_id == "shousuushii":
+        demands = [(tuple(tile for tile in sorted(WINDS) if tile != pair), pair) for pair in sorted(WINDS)]
+    else:
+        return full_profile
+    counts = state.counts
+    fixed_winds = {meld.tiles[0] for meld in state.melds if len(set(meld.tiles)) == 1 and meld.tiles[0] in WINDS}
+    plans = []
+    for triplets, pair in demands:
+        if pair is not None and not fixed_winds.issubset(triplets):
+            continue
+        demand = [0]*34
+        for tile in triplets:
+            demand[tile] = 4 if any(meld.kind == "kan" and meld.tiles[0] == tile for meld in state.melds) else 3
+        if pair is not None:
+            demand[pair] = 2
+        missing = _required_tiles(counts, demand)
+        plans.append(_TargetProfile(sum(amount for _, amount in missing), tuple(tile for tile, _ in missing),
+                                    completed=not missing, required_tiles=missing))
+    return min(plans, key=lambda item: item.draws_needed) if plans else _impossible_profile()
+
+
+def _core_details(target_id, state, core):
+    counts = state.counts
+    if target_id.startswith("suuankou"):
+        concealed = _counts(state.concealed)
+        triples = sum(amount >= 3 for amount in concealed)+sum(not meld.opened and meld.kind == "kan" for meld in state.melds)
+        return f"暗刻{triples}组、对子{sum(amount == 2 for amount in concealed)}组"
+    if target_id == "daisangen":
+        return "、".join(f"{tile_display(tile)}{min(3, counts[tile])}/3" for tile in sorted(DRAGONS))
+    if target_id in {"shousuushii", "daisuushii"}:
+        return "、".join(f"{tile_display(tile)}{counts[tile]}张" for tile in sorted(WINDS))
+    if core.suit is not None:
+        first, last = core.suit*9, core.suit*9+8
+        return f"{tile_display(first)}{min(3, counts[first])}/3、{tile_display(last)}{min(3, counts[last])}/3；同色{sum(counts[first:last+1])}张"
+    if target_id.startswith("kokushi"):
+        return f"幺九字牌{sum(counts[tile] > 0 for tile in ORPHANS)}/13种，{'已有' if any(counts[tile] >= 2 for tile in ORPHANS) else '缺少'}对子"
+    return ""
 
 
 def detect_yakuman(
@@ -308,6 +514,8 @@ def _kokushi_profile(state: _HandState) -> _TargetProfile:
     return _TargetProfile(
         draws_needed=max(1, distance),
         acceptance_tiles=tuple(sorted(set(acceptance))),
+        required_tiles=tuple((tile, 1) for tile in sorted(ORPHANS) if counts[tile] == 0),
+        pair_pool=() if pair else tuple(sorted(ORPHANS)),
     )
 
 
@@ -317,34 +525,37 @@ def _kokushi_13_profile(state: _HandState) -> _TargetProfile:
     counts = state.counts
     present = sum(counts[tile] > 0 for tile in ORPHANS)
     if present == 13:
-        return _TargetProfile(1, tuple(sorted(ORPHANS)))
+        return _TargetProfile(1, tuple(sorted(ORPHANS)), pair_pool=tuple(sorted(ORPHANS)))
     missing = 13 - present
     return _TargetProfile(
         draws_needed=missing + 1,
         acceptance_tiles=tuple(tile for tile in ORPHANS if counts[tile] == 0),
+        required_tiles=tuple((tile, 1) for tile in sorted(ORPHANS) if counts[tile] == 0),
+        pair_pool=tuple(sorted(ORPHANS)),
     )
 
 
 def _suuankou_profile(state: _HandState) -> _TargetProfile:
     if any(meld.opened for meld in state.melds):
         return _impossible_profile()
-    plan = _best_triplet_plan(state.counts, tuple(range(34)), 4)
+    plan = _best_triplet_plan(state.counts, tuple(range(34)), 4, state.melds)
     if plan.draws_needed >= _IMPOSSIBLE_DISTANCE:
         return _impossible_profile()
-    return _TargetProfile(plan.draws_needed, _missing_types(state.counts, plan.demand))
+    return _TargetProfile(plan.draws_needed, _missing_types(state.counts, plan.demand),
+                          required_tiles=_required_tiles(state.counts, plan.demand))
 
 
 def _suuankou_tanki_profile(state: _HandState) -> _TargetProfile:
     if any(meld.opened for meld in state.melds):
         return _impossible_profile()
-    plan = _best_triplet_plan(state.counts, tuple(range(34)), 4)
+    plan = _best_triplet_plan(state.counts, tuple(range(34)), 4, state.melds)
     if plan.draws_needed >= _IMPOSSIBLE_DISTANCE:
         return _impossible_profile()
     missing = _missing_types(state.counts, plan.demand)
     pair_tile = _pair_tile(plan.demand)
     if pair_tile is not None:
         missing = tuple(sorted(set(missing) | {pair_tile}))
-    return _TargetProfile(plan.draws_needed, missing)
+    return _TargetProfile(plan.draws_needed, missing, required_tiles=_required_tiles(state.counts, plan.demand))
 
 
 def _daisangen_profile(state: _HandState) -> _TargetProfile:
@@ -380,7 +591,7 @@ def _best_specific_profile(
         return _impossible_profile()
     distance, plan = min(valid, key=lambda item: (item[0], item[1].draws_needed))
     profile = _profile_from_specific_plan(state, (distance, plan))
-    return _TargetProfile(distance, profile.acceptance_tiles)
+    return replace(profile, draws_needed=distance)
 
 
 def _profile_from_specific_plan(
@@ -393,7 +604,8 @@ def _profile_from_specific_plan(
     target_accepts = set(_missing_types(state.counts, plan.demand))
     if not target_accepts:
         target_accepts.update(_shape_acceptance(state.shape_counts))
-    return _TargetProfile(max(1, distance), tuple(sorted(target_accepts)))
+    return _TargetProfile(max(1, distance), tuple(sorted(target_accepts)),
+                          required_tiles=_required_tiles(state.counts, plan.demand))
 
 
 def _specific_triplet_plan(
@@ -402,6 +614,11 @@ def _specific_triplet_plan(
     pair_choices: tuple[int, ...] | None = None,
 ) -> tuple[int, _StructurePlan] | None:
     counts = state.counts
+    fixed_other = [meld for meld in state.melds if not (len(set(meld.tiles)) == 1 and meld.tiles[0] in required)]
+    free_groups = 4-len(required)-len(fixed_other)
+    if free_groups not in (0, 1):
+        return None
+    blocks = _allowed_blocks(frozenset(range(34))) if free_groups else ((),)
     pair_candidates = pair_choices or tuple(range(34))
     pair_candidates = tuple(tile for tile in pair_candidates if tile not in required)
     if not pair_candidates:
@@ -412,10 +629,30 @@ def _specific_triplet_plan(
         demand = [0] * 34
         for tile in required:
             demand[tile] = 3
-        demand[pair_tile] = 2
+        for meld in state.melds:
+            if meld in fixed_other:
+                for tile in meld.tiles:
+                    demand[tile] += 1
+            elif meld.kind == "kan":
+                demand[meld.tiles[0]] = 4
+        demand[pair_tile] += 2
+        best_block = None
+        for block in blocks:
+            additions = Counter(block)
+            if any(demand[tile]+amount > 4 for tile, amount in additions.items()):
+                continue
+            extra = sum(max(0, demand[tile]+amount-counts[tile])-max(0, demand[tile]-counts[tile])
+                        for tile, amount in additions.items())
+            if best_block is None or extra < best_block[0]:
+                best_block = (extra, block)
+        if best_block is None:
+            continue
+        for tile in best_block[1]:
+            demand[tile] += 1
+        if any(amount > 4 for amount in demand):
+            continue
         target_missing = _missing_copy_count(counts, demand)
-        shape_distance = _shape_draws(state.shape_counts)
-        distance = max(1, target_missing) if target_missing else max(1, shape_distance)
+        distance = max(1, target_missing)
         candidate = (distance, _StructurePlan(target_missing, tuple(demand)))
         if best is None or (candidate[0], candidate[1].draws_needed) < (
             best[0],
@@ -431,12 +668,13 @@ def _restricted_yakuman_profile(
 ) -> _TargetProfile:
     if any(any(tile not in allowed_tiles for tile in meld.tiles) for meld in state.melds):
         return _impossible_profile()
-    plan = _best_restricted_structure(state.counts, allowed_tiles)
+    plan = _best_restricted_structure(state.counts, allowed_tiles, state.melds)
     if plan.draws_needed >= _IMPOSSIBLE_DISTANCE:
         return _impossible_profile()
     return _TargetProfile(
         draws_needed=max(1, plan.draws_needed),
         acceptance_tiles=_missing_types(state.counts, plan.demand),
+        required_tiles=_required_tiles(state.counts, plan.demand),
     )
 
 
@@ -452,9 +690,9 @@ def _junsei_chuuren_profile(state: _HandState) -> _TargetProfile:
     return _best_chuuren_profile(state.counts, junsei=True)
 
 
-def _best_chuuren_profile(counts: tuple[int, ...], junsei: bool) -> _TargetProfile:
+def _best_chuuren_profile(counts: tuple[int, ...], junsei: bool, suit_choice=None) -> _TargetProfile:
     best: _TargetProfile | None = None
-    for suit in range(3):
+    for suit in (range(3) if suit_choice is None else (suit_choice,)):
         offset = suit * 9
         suit_counts = counts[offset:offset + 9]
         bad_count = sum(counts[:offset]) + sum(counts[offset + 9:])
@@ -482,7 +720,10 @@ def _best_chuuren_profile(counts: tuple[int, ...], junsei: bool) -> _TargetProfi
                     for index, need in enumerate(demand)
                     if hand[offset + index] < need
                 )
-                candidates.append(_TargetProfile(max(1, missing), acceptance))
+                candidates.append(_TargetProfile(max(1, missing), acceptance, required_tiles=tuple(
+                    (offset+index, need-hand[offset+index]) for index, need in enumerate(demand)
+                    if need > hand[offset+index]
+                )))
             candidate = min(
                 candidates,
                 key=lambda item: (item.draws_needed, len(item.acceptance_tiles)),
@@ -517,23 +758,27 @@ def _suukantsu_profile(state: _HandState) -> _TargetProfile:
     if best is None:
         return _impossible_profile()
     accepts = _missing_types(counts, best.demand)
-    return _TargetProfile(max(1, best.draws_needed), accepts)
+    return _TargetProfile(max(1, best.draws_needed), accepts, required_tiles=_required_tiles(counts, best.demand))
 
 
 def _best_triplet_plan(
     counts: tuple[int, ...],
     allowed_tiles: tuple[int, ...],
     triplet_count: int,
+    fixed_melds=(),
 ) -> _StructurePlan:
     best: _StructurePlan | None = None
-    for pair_tile in allowed_tiles:
+    fixed = {meld.tiles[0]: len(meld.tiles) for meld in fixed_melds}
+    for pair_tile in (tile for tile in allowed_tiles if tile not in fixed):
         demand = [0] * 34
+        for tile, amount in fixed.items():
+            demand[tile] = amount
         demand[pair_tile] = 2
-        other_tiles = [tile for tile in allowed_tiles if tile != pair_tile]
+        other_tiles = [tile for tile in allowed_tiles if tile != pair_tile and tile not in fixed]
         triplets = sorted(
             other_tiles,
             key=lambda tile: (max(0, 3 - counts[tile]), -counts[tile], tile),
-        )[:triplet_count]
+        )[:triplet_count-len(fixed)]
         for tile in triplets:
             demand[tile] = 3
         missing = _missing_copy_count(counts, demand)
@@ -546,12 +791,14 @@ def _best_triplet_plan(
 def _best_restricted_structure(
     counts: tuple[int, ...],
     allowed_tiles: frozenset[int],
+    fixed_melds=(),
 ) -> _StructurePlan:
     blocks = _allowed_blocks(allowed_tiles)
     pair_tiles = tuple(sorted(allowed_tiles))
     best: _StructurePlan | None = None
-    for selected_blocks in combinations(blocks, 4):
-        block_demand = Counter(tile for block in selected_blocks for tile in block)
+    fixed = Counter(tile for meld in fixed_melds for tile in meld.tiles)
+    for selected_blocks in combinations_with_replacement(blocks, 4-len(fixed_melds)):
+        block_demand = fixed+Counter(tile for block in selected_blocks for tile in block)
         for pair_tile in pair_tiles:
             demand = Counter(block_demand)
             demand[pair_tile] += 2
@@ -565,7 +812,7 @@ def _best_restricted_structure(
             if best is None or candidate.draws_needed < best.draws_needed:
                 best = candidate
 
-    if len(allowed_tiles) >= 7:
+    if not fixed_melds and len(allowed_tiles) >= 7:
         for pair_tiles in combinations(sorted(allowed_tiles), 7):
             demand = [0] * 34
             for tile in pair_tiles:
@@ -597,12 +844,25 @@ def _completion_probability(
     call_acceptance_copies: int,
     call_opportunity_weight: float,
 ) -> float:
+    draws_remaining = min(draws_remaining, sum(unknown_counts))
     if profile.completed:
         return 1.0
     if profile.impossible or draws_remaining <= 0 or profile.draws_needed <= 0:
         return 0.0
-    if profile.draws_needed > draws_remaining:
+    if profile.draws_needed > draws_remaining and not profile.call_tiles:
         return 0.0
+    if profile.required_tiles or profile.pair_pool:
+        probability = _collection_probability(profile.required_tiles, unknown_counts, draws_remaining,
+                                              profile.call_tiles, call_opportunity_weight)
+        if profile.pair_pool:
+            # Remove draws that collect each missing type exactly once but never form a pair.
+            remaining = draws_remaining - len(profile.required_tiles)
+            non_orphans = sum(unknown_counts) - sum(unknown_counts[tile] for tile in profile.pair_pool)
+            if 0 <= remaining <= non_orphans:
+                no_pair = math.prod(unknown_counts[tile] for tile, _ in profile.required_tiles)
+                no_pair *= math.comb(non_orphans, remaining)
+                probability -= no_pair / math.comb(sum(unknown_counts), draws_remaining)
+        return min(1.0, max(0.0, probability))
     draw_acceptance = sum(unknown_counts[tile] for tile in profile.acceptance_tiles)
     acceptance = draw_acceptance + call_acceptance_copies * call_opportunity_weight
     unseen_total = sum(unknown_counts)
@@ -616,6 +876,146 @@ def _completion_probability(
         for success_count in range(profile.draws_needed)
     )
     return min(1.0, max(0.0, 1.0 - failures))
+
+
+@lru_cache(maxsize=8192)
+def _collection_probability(required, unknown_counts, draws, call_tiles=(), call_weight=0.0):
+    """Multivariate hypergeometric quotas; optional calls remain a weighted approximation."""
+    total = sum(unknown_counts)
+    draws = min(draws, total)
+    if draws < 0 or total == 0:
+        return 0.0
+    coefficients = [1.0] + [0.0] * draws
+    constrained = 0
+    for tile, needed in required:
+        available = unknown_counts[tile]
+        if available < needed:
+            return 0.0
+        constrained += available
+        factors = []
+        for taken in range(min(available, draws) + 1):
+            weight = 1.0 if taken >= needed else 0.0
+            if needed == 1 and taken == 0 and tile in call_tiles and call_weight > 0:
+                opportunity = min(1.0, available / max(1, total-draws))
+                weight = 1.0 - (1.0-opportunity) ** (3 * draws * call_weight)
+            factors.append(math.comb(available, taken) * weight)
+        updated = [0.0] * (draws + 1)
+        for count, coefficient in enumerate(coefficients):
+            if not coefficient:
+                continue
+            for taken, factor in enumerate(factors[:draws-count+1]):
+                updated[count+taken] += coefficient * factor
+        coefficients = updated
+    other = total-constrained
+    numerator = sum(coefficient * math.comb(other, draws-count)
+                    for count, coefficient in enumerate(coefficients) if 0 <= draws-count <= other)
+    return min(1.0, max(0.0, numerator / math.comb(total, draws)))
+
+
+def _required_tiles(counts, demand):
+    return tuple((tile, need-counts[tile]) for tile, need in enumerate(demand) if need > counts[tile])
+
+
+TARGET_FAMILIES = {"kokushi_musou_13_wait": "kokushi_musou", "suuankou_tanki": "suuankou",
+                   "junsei_chuuren_poutou": "chuuren_poutou"}
+
+
+def _target_score(estimates, target_id):
+    family = TARGET_FAMILIES.get(target_id, target_id)
+    return max((estimate.pursuit_probability for estimate in estimates
+                if TARGET_FAMILIES.get(estimate.target_id, estimate.target_id) == family), default=0.0)
+
+
+def _target_distance(estimates, target_id):
+    family = TARGET_FAMILIES.get(target_id, target_id)
+    return min((estimate.draws_needed for estimate in estimates
+                if TARGET_FAMILIES.get(estimate.target_id, estimate.target_id) == family), default=_IMPOSSIBLE_DISTANCE)
+
+
+def _select_target(options, preferred, switch_ratio, distance_slack=1, distance_gain=0, allow_switch=True):
+    viable = [estimate for option in options for estimate in option.targets if estimate.draws_needed < _IMPOSSIBLE_DISTANCE]
+    estimates = [estimate for estimate in viable if estimate.pursuit_probability > 0] or viable
+    if not estimates:
+        return None, "各役满路线暂不可推进，按普通向听选牌"
+    closest = min(estimate.draws_needed for estimate in estimates)
+    near = [estimate for estimate in estimates if estimate.draws_needed <= closest+distance_slack]
+    best = max(near, key=lambda estimate: estimate.pursuit_probability)
+    previous_score = max((_target_score(option.targets, preferred) for option in options), default=0.0) if preferred else 0.0
+    previous_distance = min((_target_distance(option.targets, preferred) for option in options), default=_IMPOSSIBLE_DISTANCE)
+    if preferred and previous_distance < _IMPOSSIBLE_DISTANCE:
+        if not allow_switch:
+            return preferred, "保持本局当前路线"
+        if TARGET_FAMILIES.get(best.target_id, best.target_id) == TARGET_FAMILIES.get(preferred, preferred):
+            return preferred, "继续当前路线"
+        if distance_gain and best.draws_needed > previous_distance-distance_gain:
+            return preferred, "新路线没有明显更近，继续当前路线"
+        if previous_score == best.pursuit_probability == 0:
+            return preferred, "当前预算内估算为零，保留目标按距离推进"
+        if best.pursuit_probability < previous_score*switch_ratio:
+            return preferred, "其他路线优势不足，继续当前路线"
+        return best.target_id, f"由{YAKUMAN_NAMES.get(preferred, preferred)}切换：新路线优势达到换目标门槛"
+    return best.target_id, "原路线已无可估算进张，重新选择目标" if preferred else "优先接近的役满，再比较路线估算"
+
+
+def _route_score(estimates):
+    values = {}
+    for estimate in estimates:
+        family = TARGET_FAMILIES.get(estimate.target_id, estimate.target_id)
+        value = getattr(estimate, "route_value", None)
+        values[family] = max(values.get(family, 0.0), estimate.pursuit_probability if value is None else value)
+    return sum(values.values())
+
+
+def _full_route_score(estimates):
+    values = {}
+    for estimate in estimates:
+        family = TARGET_FAMILIES.get(estimate.target_id, estimate.target_id)
+        values[family] = max(values.get(family, 0.0), estimate.pursuit_probability)
+    return sum(values.values())
+
+
+def _structural_score(estimates, decay=.55):
+    values = {}
+    for estimate in estimates:
+        distance = estimate.core_draws_needed if estimate.core_draws_needed is not None else estimate.draws_needed
+        if distance >= _IMPOSSIBLE_DISTANCE:
+            continue
+        family = TARGET_FAMILIES.get(estimate.target_id, estimate.target_id)
+        values[family] = max(values.get(family, 0.0), estimate.preference_percent/100*decay**distance)
+    return sum(values.values())
+
+
+def _display_target(estimates, preferred=None, allow_switch=True):
+    viable = [item for item in estimates if item.draws_needed < _IMPOSSIBLE_DISTANCE]
+    if not viable:
+        return None
+    value = lambda item: item.route_value if item.route_value is not None else item.pursuit_probability
+    best = max(viable, key=lambda item: (value(item), -(item.core_draws_needed if item.core_draws_needed is not None else item.draws_needed)))
+    previous = next((item for item in viable if item.target_id == preferred), None)
+    if previous is not None and (not allow_switch or value(previous) >= value(best)/1.5):
+        return previous.target_id
+    return best.target_id
+
+
+def _multi_route_reason(selected, options, target_id, has_value, original_counts=()):
+    families = {}
+    for item in selected.targets:
+        family = TARGET_FAMILIES.get(item.target_id, item.target_id)
+        value = item.route_value if item.route_value is not None else item.pursuit_probability
+        if item.draws_needed < _IMPOSSIBLE_DISTANCE and (family not in families or value > families[family][0]):
+            families[family] = (value, item)
+    ordered = sorted(families.values(), key=lambda pair: (-pair[0], pair[1].core_draws_needed or pair[1].draws_needed))
+    names = "、".join(item.name for _, item in ordered[:3])
+    if not names:
+        return f"普通效率：切 {tile_display(selected.discard_tile)}，未启用可行役满路线。"
+    basis = "综合多条路线的核心收益" if has_value else "预算内估算为零，按目标距离综合多路线结构潜力"
+    if original_counts and any(amount == 3 for amount in original_counts) and original_counts[selected.discard_tile] != 3:
+        basis += "，保留已成暗刻"
+    core = next((item for item in selected.targets if item.target_id == target_id), None)
+    detail = ""
+    if core is not None and target_id in {"daisangen", "shousuushii", "daisuushii"}:
+        detail = f" {core.name}核心条件还缺 {core.core_draws_needed} 张，未齐时不因普通顺子加分。"
+    return f"多路线取舍：切 {tile_display(selected.discard_tile)}；兼顾{names}，{basis}选择。{detail}"
 
 
 def _call_acceptance_tiles(
@@ -640,6 +1040,35 @@ def _call_acceptance_tiles(
         ):
             chi_tiles.append(tile)
     return tuple(pon_tiles), tuple(chi_tiles)
+
+
+def _call_groups(concealed, offered_tile, kind):
+    counts = _counts(concealed)
+    if kind == "pon":
+        return ((offered_tile,)*3,) if counts[offered_tile] >= 2 else ()
+    if kind != "chi" or offered_tile >= 27:
+        return ()
+    rank, offset = offered_tile % 9, offered_tile // 9 * 9
+    groups = []
+    for start in range(max(0, rank-2), min(rank, 6)+1):
+        group = tuple(offset+start+index for index in range(3))
+        if all(counts[tile] > 0 for tile in group if tile != offered_tile):
+            groups.append(group)
+    return tuple(groups)
+
+
+def _kan_options(concealed, melds, offered_tile=None):
+    counts = _counts(concealed)
+    own_turn = len(concealed) == 14-3*len(melds)
+    if own_turn:
+        options = [("ankan", tile, None) for tile, count in enumerate(counts) if count == 4 and len(melds) < 4]
+        options.extend(("kakan", meld.tiles[0], index) for index, meld in enumerate(melds)
+                       if meld.kind in {"pon", "set"} and len(set(meld.tiles)) == 1
+                       and len(meld.tiles) == 3 and counts[meld.tiles[0]] > 0)
+        return tuple(options)
+    if (len(melds) < 4 and len(concealed) == 13-3*len(melds) and offered_tile is not None and counts[offered_tile] == 3):
+        return (("daiminkan", offered_tile, None),)
+    return ()
 
 
 def _can_chi(
@@ -796,12 +1225,16 @@ def _validate_tiles(tiles: tuple[int, ...]) -> None:
 def _validate_melds(melds: tuple[MeldGroup, ...]) -> None:
     for meld in melds:
         _validate_tiles(meld.tiles)
-        if meld.kind == "chi":
-            ordered = sorted(meld.tiles)
-            if len(meld.tiles) != 3 or ordered[1] != ordered[0] + 1 or ordered[2] != ordered[1] + 1:
-                raise ValueError("吃副露必须是同花色的连续三张。")
-        if meld.kind in {"pon", "kan"} and len(set(meld.tiles)) != 1:
-            raise ValueError("碰或杠副露必须由相同牌组成。")
+        ordered = sorted(meld.tiles)
+        chi = (
+            len(ordered) == 3 and ordered[0] < 27
+            and ordered[0] // 9 == ordered[-1] // 9
+            and ordered[1] == ordered[0] + 1 and ordered[2] == ordered[1] + 1
+        )
+        pon = len(ordered) == 3 and len(set(ordered)) == 1
+        kan = len(ordered) == 4 and len(set(ordered)) == 1
+        if not {"chi": chi, "pon": pon, "kan": kan, "set": chi or pon or kan}[meld.kind]:
+            raise ValueError("副露必须是同花色顺子、三张相同牌或四张相同牌。")
 
 
 def _counts(tiles: Iterable[int]) -> tuple[int, ...]:
@@ -815,18 +1248,21 @@ def _shanten_sort_value(shanten: int | None) -> int:
     return 99 if shanten is None else shanten
 
 
-def _recommendation_reason(option: DiscardOption) -> str:
+def _recommendation_reason(option: DiscardOption, target_id=None, target_reason="", original_counts=()) -> str:
     best = max(
-        option.targets,
+        [target for target in option.targets if target_id is None
+         or TARGET_FAMILIES.get(target.target_id, target.target_id) == TARGET_FAMILIES.get(target_id, target_id)],
         key=lambda item: (item.pursuit_probability, item.completion_probability),
         default=None,
     )
-    if best is None or best.completion_probability <= 0:
-        return f"建议切 {tile_display(option.discard_tile)}，当前没有可估算的役满进张。"
+    if best is None or target_id is None:
+        return f"普通效率：切 {tile_display(option.discard_tile)}，暂无可推进的役满路线。"
+    structure = "保留已成暗刻" if original_counts and any(count == 3 for count in original_counts) and original_counts[option.discard_tile] != 3 else "按主目标选择进张"
+    probability = (f"{best.completion_probability:.2%}" if best.completion_probability >= .0001
+                   else "低于 0.01%" if best.completion_probability > 0 else "当前预算内为 0，按目标距离推进")
     return (
-        f"建议切 {tile_display(option.discard_tile)}；"
-        f"最高权重目标是{best.name}，完成率约 {best.completion_probability:.1%}，"
-        f"按 {best.preference_percent:.0f}% 需求折算为 {best.pursuit_probability:.1%}。"
+        f"追 {YAKUMAN_NAMES.get(target_id, best.name)}：切 {tile_display(option.discard_tile)}；"
+        f"{structure}，最少还需补 {best.draws_needed} 张（估算），路线估算 {probability}。{target_reason}。"
     )
 
 
@@ -850,6 +1286,9 @@ def _region_tile_ids(region: dict) -> list[int]:
 
 
 def _label_to_tile(label: str) -> int:
+    honors = {"east": 27, "south": 28, "west": 29, "north": 30, "white": 31, "green": 32, "red": 33}
+    if isinstance(label, str) and label.lower() in honors:
+        return honors[label.lower()]
     if not isinstance(label, str) or len(label) < 2:
         raise ValueError(f"无法解析牌面标签：{label!r}")
     suit = label[-1].lower()
@@ -881,42 +1320,60 @@ def _visible_tiles_outside_hand(regions: dict) -> tuple[int, ...]:
     return tuple(visible)
 
 
-def _self_melds(region: object) -> tuple[MeldGroup, ...]:
+def _self_melds(region: object, *, vertical: bool = False) -> tuple[MeldGroup, ...]:
     if not isinstance(region, dict):
         return ()
-    entries = [
-        tile for tile in region.get("tiles", ())
-        if isinstance(tile, dict) and tile.get("label") is not None
-    ]
+    entries = list(region.get("tiles", ()))
+    if any(not isinstance(tile, dict) or (tile.get("label") is None and tile.get("is_back") is not True) for tile in entries):
+        raise ValueError("副露中存在未识别牌。")
     if not entries:
         return ()
+    for tile in entries:
+        box = tile.get("bbox")
+        if box is not None and (
+            not isinstance(box, (list, tuple)) or len(box) != 4
+            or any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) for value in box)
+            or box[2] <= 0 or box[3] <= 0
+        ):
+            raise ValueError("副露牌框坐标无效。")
     entries.sort(
         key=lambda tile: (
-            (tile.get("bbox") or [0, 0])[0],
-            (tile.get("bbox") or [0, 0])[1],
+            (tile.get("bbox") or [0, 0])[int(vertical)],
+            (tile.get("bbox") or [0, 0])[int(not vertical)],
         )
     )
-    tiles = [_label_to_tile(tile["label"]) for tile in entries]
-    groups: list[MeldGroup] = []
-    index = 0
-    while index < len(tiles):
-        remaining = len(tiles) - index
-        if remaining % 3 == 1 and remaining >= 4:
-            chunk = tiles[index:index + 4]
-            kind = "kan" if len(set(chunk)) == 1 else "set"
-            groups.append(MeldGroup(tuple(chunk), opened=True, kind=kind))
-            index += 4
-        elif remaining >= 3:
-            chunk = tiles[index:index + 3]
-            ordered = sorted(chunk)
-            if len(set(chunk)) == 1:
-                kind = "pon"
-            elif ordered[1] == ordered[0] + 1 and ordered[2] == ordered[1] + 1:
-                kind = "chi"
-            else:
-                kind = "set"
-            groups.append(MeldGroup(tuple(chunk), opened=True, kind=kind))
-            index += 3
-        else:
-            break
-    return tuple(groups)
+    tiles = [None if tile.get("is_back") is True else _label_to_tile(tile["label"]) for tile in entries]
+    if len(tiles) > 16:
+        raise ValueError("副露牌数超过四组杠。")
+    solutions = []
+
+    def visit(index, groups):
+        if len(solutions) > 1:
+            return
+        if index == len(tiles):
+            solutions.append(tuple(groups))
+            return
+        if len(groups) == 4:
+            return
+        for count in (3, 4):
+            chunk = tuple(tiles[index:index + count])
+            if len(chunk) != count:
+                continue
+            if None in chunk:
+                visible = [tile for tile in chunk if tile is not None]
+                if count != 4 or len(visible) != 2 or len(set(visible)) != 1:
+                    continue
+                visit(index+4, (*groups, MeldGroup((visible[0],)*4, opened=False, kind="kan")))
+                continue
+            kind = "kan" if count == 4 else ("pon" if len(set(chunk)) == 1 else "chi")
+            group = MeldGroup(chunk, opened=True, kind=kind)
+            try:
+                _validate_melds((group,))
+            except ValueError:
+                continue
+            visit(index + count, (*groups, group))
+
+    visit(0, ())
+    if len(solutions) != 1:
+        raise ValueError("副露不完整或分组不明确，暂不计算。")
+    return solutions[0]

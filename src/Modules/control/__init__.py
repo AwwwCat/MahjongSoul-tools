@@ -52,6 +52,7 @@ class ControlAdapter:
         self._settlement_stage = None
         self._settlement_attempts = 0
         self._settlement_sent_at = float("-inf")
+        self._hold_settlement_cursor = False
 
     @property
     def enabled(self):
@@ -63,6 +64,7 @@ class ControlAdapter:
         self.mouse.enable()
         self._needs_park = True
         self._settlement_stage = None
+        self._hold_settlement_cursor = False
         if self._automation is not None:
             self._automation.rearm()
 
@@ -112,6 +114,7 @@ class ControlAdapter:
         self._table_missing = 0
         self._acted_key = None
         self._settlement_stage = None
+        self._hold_settlement_cursor = False
         self._last_recommendation = None
         self._expected_hand = None
         self._river_prefixes.clear()
@@ -185,11 +188,13 @@ class ControlAdapter:
         if monotonic()-self._settlement_sent_at < 2:
             return ControlResult(action=action, status="已点击结算确认，等待页面退出。", handled=True)
         size = (frame.pixels.shape[1], frame.pixels.shape[0])
-        performed = self.mouse.click_client(self.hwnd, plan.bbox, size, guard=lambda: self._fresh(frame))
+        options = {"reuse_position": True} if plan.stage == "hand" else {}
+        performed = self.mouse.click_client(self.hwnd, plan.bbox, size, guard=lambda: self._fresh(frame), **options)
         if performed:
             self._settlement_attempts += 1
             self._settlement_sent_at = self._last_action = monotonic()
-            self._needs_park = True
+            self._hold_settlement_cursor = plan.stage == "hand"
+            self._needs_park = not self._hold_settlement_cursor
         status = ("已点击小局结算确认。" if plan.stage == "hand" else "已点击整局结算确认。") if performed else "结算鼠标动作未执行。"
         return ControlResult(performed, action, status, True)
 
@@ -202,6 +207,9 @@ class ControlAdapter:
         if known >= 8:
             self._table_active = True
             self._table_missing = 0
+            if self._hold_settlement_cursor:
+                self._hold_settlement_cursor = False
+                self._needs_park = True
         elif self._table_active:
             self._table_missing += 1
             if self._table_missing >= 3:
@@ -325,7 +333,7 @@ class ControlAdapter:
                 self._call_attempts = 0
             return ControlResult()
         self._call_missing = 0
-        key = (prompt.pon, prompt.cancel, prompt.chi, prompt.kan, prompt.win)
+        key = (prompt.pon, prompt.cancel, prompt.chi, prompt.kan, prompt.win, getattr(prompt, "riichi", None))
         if key != self._call_key:
             self._call_started_at = now
         self._call_frames = self._call_frames+1 if key == self._call_key else 1
@@ -351,7 +359,8 @@ class ControlAdapter:
         except ValueError:
             # 自家牌或当前来牌不可信时只允许跳过，不用历史牌河补答案。
             offered = None
-        if (prompt.win is None and offered is None and getattr(vision_result, "offered_tile", None) is not None
+        if (prompt.win is None and getattr(prompt, "riichi", None) is None
+                and offered is None and getattr(vision_result, "offered_tile", None) is not None
                 and now-self._call_started_at < .75):
             return ControlResult(status="等待当前高亮来牌确认。", handled=True)
         evaluations = []

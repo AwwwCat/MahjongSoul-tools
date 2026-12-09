@@ -79,6 +79,10 @@ class YakumanEstimate:
     chi_acceptance_tiles: tuple[int, ...] = ()
     draw_acceptance_copies: int = 0
     call_acceptance_copies: int = 0
+    core_draws_needed: int | None = None
+    core_probability: float = 0.0
+    route_value: float | None = None
+    core_details: str = ""
 
     def as_dict(self) -> dict:
         return {
@@ -101,6 +105,10 @@ class YakumanEstimate:
             ],
             "draw_acceptance_copies": self.draw_acceptance_copies,
             "call_acceptance_copies": self.call_acceptance_copies,
+            "core_draws_needed": self.core_draws_needed,
+            "core_probability": self.core_probability,
+            "route_value": self.route_value,
+            "core_details": self.core_details,
         }
 
 
@@ -138,6 +146,8 @@ class YakumanRecommendation:
     reason: str
     options: tuple[DiscardOption, ...]
     selected: DiscardOption | None = None
+    target_id: str | None = None
+    selection_mode: str = "focused"
 
     @property
     def discard_label(self) -> str | None:
@@ -157,6 +167,8 @@ class YakumanRecommendation:
             "discard_display": self.discard_display,
             "score": round(self.score, 6),
             "reason": self.reason,
+            "target_id": self.target_id,
+            "selection_mode": self.selection_mode,
             "selected": None if self.selected is None else self.selected.as_dict(),
             "options": [option.as_dict() for option in self.options],
         }

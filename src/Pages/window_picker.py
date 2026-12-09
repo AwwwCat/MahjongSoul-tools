@@ -91,3 +91,21 @@ def find_window(title_fragment, excluded_handles=()):
         ),
         None,
     )
+
+
+def activate_window(handle):
+    """Restore and focus the already selected game window."""
+    user32 = _user32()
+    user32.IsIconic.argtypes = (wintypes.HWND,)
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    if not user32.IsWindow(handle) or not user32.IsWindowVisible(handle):
+        raise OSError("雀魂窗口已关闭或不可见，请重新选择窗口。")
+    if user32.IsIconic(handle):
+        user32.ShowWindow(handle, 9)  # SW_RESTORE
+    if not user32.SetForegroundWindow(handle) and user32.GetForegroundWindow() != handle:
+        raise OSError("无法将雀魂切到前台，请手动激活窗口后重试。")

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, replace
 
 from .yakuman import YakumanAdvisor, YakumanRecommendation
-from .validation import load_stable_frames, validate_position
+from .validation import load_max_pending_frames, load_stable_frames, validate_position
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,7 @@ class AnalysisEngine:
         self.hand_only=hand_only
         self._advisor = advisor or YakumanAdvisor()
         self._required_frames = load_stable_frames() if stable_frames is None else stable_frames
+        self._max_pending_frames = load_max_pending_frames()
         self._active_target = None
         self._target_proposal = None
         self._proposal_turns = 0
@@ -46,8 +47,44 @@ class AnalysisEngine:
     def reset(self):
         self._pending_key = None
         self._stable_count = 0
+        self._pending_gaps = 0
         self._accepted_key = None
         self._recommendation = None
+
+    def _can_resume_pending(self, vision_result):
+        """Allow brief river stability gaps, never changed or unknown tiles."""
+        if self.hand_only or self._pending_key is None or self._pending_gaps >= self._max_pending_frames:
+            return False
+        size, expected_regions = self._pending_key
+        actual_size = getattr(vision_result, "image_size", ())
+        if not isinstance(actual_size, (tuple, list)) or tuple(actual_size) != size:
+            return False
+        regions = getattr(vision_result, "regions", {})
+        if not isinstance(regions, dict):
+            return False
+        waiting = False
+        for name, expected in expected_regions:
+            region = regions.get(name)
+            if not isinstance(region, dict) or not isinstance(region.get("tiles"), (tuple, list)):
+                return False
+            tiles = region["tiles"]
+            if any(not isinstance(tile, dict) for tile in tiles):
+                return False
+            current = tuple((tile.get("label"), tile.get("is_back", False)) for tile in tiles)
+            if region.get("complete", True) is True:
+                if current != expected:
+                    return False
+            else:
+                pending = region.get("pending_tiles", 0)
+                diagnostics = region.get("diagnostics", {})
+                if (not name.startswith("river_") or isinstance(pending, bool)
+                        or not isinstance(pending, int) or pending < 1
+                        or not isinstance(diagnostics, dict)
+                        or any(value for key, value in diagnostics.items() if key != "incomplete")
+                        or current != expected[:len(current)]):
+                    return False
+                waiting = True
+        return waiting
 
     def reset_target(self):
         self._active_target = None
@@ -81,8 +118,15 @@ class AnalysisEngine:
                 pass
             else:
                 self._last_turn_hand = None
-            self.reset()
+            if self._can_resume_pending(vision_result):
+                self._pending_gaps += 1
+                # Keep only confirmation progress, never an executable suggestion.
+                self._accepted_key = None
+                self._recommendation = None
+            else:
+                self.reset()
             return AnalysisResult(vision_result, status=f"等待牌面确认：{error}")
+        self._pending_gaps = 0
         budget = self._draw_budget(vision_result)
         key = (position.key, budget)
         if position.key != self._pending_key:

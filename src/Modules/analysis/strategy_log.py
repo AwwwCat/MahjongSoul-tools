@@ -49,9 +49,14 @@ def _tiles_text(tiles):
 
 
 class StrategyLog:
+    log_name = "策略"
+    directory = LOG_ROOT
+    prefix = "strategy"
+    step_name = "步"
+
     def __init__(self, path=None, *, console=True, warning=None):
         stamp = datetime.now(LOG_TIMEZONE).strftime("%Y%m%d-%H%M%S-%f")
-        self.path = Path(path) if path is not None else LOG_ROOT/f"strategy-{stamp}-{os.getpid()}.log"
+        self.path = Path(path) if path is not None else self.directory/f"{self.prefix}-{stamp}-{os.getpid()}.log"
         self.console = console
         self._warning = warning
         self._lock = Lock()
@@ -83,14 +88,21 @@ class StrategyLog:
         except (OSError, ValueError) as error:
             self._console_failed = True
             if self._warning is not None:
-                self._warning(f"策略终端输出不可用：{error}；文件日志继续保留。")
+                self._warning(f"{self.log_name}终端输出不可用：{error}；文件日志继续保留。")
 
     def _file_error(self, error):
         self._file_failed = True
-        message = f"策略日志无法写入：{error}；本次继续使用终端输出。"
+        message = f"{self.log_name}日志无法写入：{error}；本次继续使用终端输出。"
         self._console(message)
         if self._warning is not None:
             self._warning(message)
+
+    def _header(self):
+        return ("雀魂策略逐步记录（UTC+08:00）\n手牌与进度基于当前识别；路线评分是估算，不是准确和牌率。\n"
+                "多路线模式先比较各役满核心收益之和，同族变体不重复累加；主要显示目标不限制其他路线参与切牌。\n"
+                "核心已成形时再提高完整和牌结构的权重；focused 对照模式保留旧单目标排序。\n"
+                "完全同分时按固定牌号顺序选择；进张列表来自当前代表性计划，不代表所有可行方案。\n"
+                "只记录新建议、实际发送动作和结算，不记录每一帧；已发送点击不等于游戏已确认成功。\n\n")
 
     def _start(self):
         if self._started:
@@ -99,22 +111,18 @@ class StrategyLog:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("x", encoding="utf-8") as output:
-                output.write("雀魂策略逐步记录（UTC+08:00）\n手牌与进度基于当前识别；路线评分是估算，不是准确和牌率。\n"
-                             "多路线模式先比较各役满核心收益之和，同族变体不重复累加；主要显示目标不限制其他路线参与切牌。\n"
-                             "核心已成形时再提高完整和牌结构的权重；focused 对照模式保留旧单目标排序。\n"
-                             "完全同分时按固定牌号顺序选择；进张列表来自当前代表性计划，不代表所有可行方案。\n"
-                             "只记录新建议、实际发送动作和结算，不记录每一帧；已发送点击不等于游戏已确认成功。\n\n")
+                output.write(self._header())
         except OSError as error:
             self._file_error(error)
         else:
-            self._console(f"[策略日志] 完整中文记录：{self.path}")
+            self._console(f"[{self.log_name}日志] 完整中文记录：{self.path}")
 
     def _write(self, heading, lines, *, new_step=True):
         self._start()
         if new_step:
             self._step += 1
         now = datetime.now(LOG_TIMEZONE).strftime("%H:%M:%S")
-        title = f"[{now}] 第 {self._step:03d} 步 | {heading}"
+        title = f"[{now}] 第 {self._step:03d} {self.step_name} | {heading}"
         self._console(title)
         if not self._file_failed:
             try:

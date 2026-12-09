@@ -16,6 +16,7 @@ class CallPrompt:
     chi: tuple | None = None
     kan: tuple | None = None
     win: tuple | None = None
+    riichi: tuple | None = None
 
 
 class RiverOfferTracker:
@@ -102,7 +103,7 @@ class CallMatcher:
     def __init__(self, directory=None):
         directory = Path(directory) if directory is not None else PROJECT_ROOT / "resources/templates/buttons"
         self.templates = {}
-        for name in ("pon", "cancel", "chi", "kan", "win", "tsumo"):
+        for name in ("pon", "cancel", "chi", "kan", "win", "tsumo", "riichi"):
             path = directory / f"call_{name}.png"
             if not path.exists():
                 continue
@@ -129,15 +130,19 @@ class CallMatcher:
                 # The glyph protrudes above the actual clickable ribbon.
                 buttons[name] = (round((x+left-8)*width/1366), round((y+top+43)*height/768),
                                  round((template.shape[1]+16)*width/1366), round(20*height/768))
-        if not any(name in buttons for name in ("pon", "chi", "kan", "win", "tsumo")):
+        if (not any(name in buttons for name in ("pon", "chi", "kan", "win", "tsumo"))
+                and not ("riichi" in buttons and "cancel" in buttons)):
             return None
-        return CallPrompt(buttons.get("pon"), buttons.get("cancel"), buttons.get("chi"), buttons.get("kan"), buttons.get("win") or buttons.get("tsumo"))
+        return CallPrompt(buttons.get("pon"), buttons.get("cancel"), buttons.get("chi"), buttons.get("kan"),
+                          buttons.get("win") or buttons.get("tsumo"), buttons.get("riichi"))
 
 
 def choose_call(prompt, recommendation, offered_tile, concealed, *, evaluator=None):
     """仅接受已确认目标明确需要的碰，其余可选鸣牌跳过。"""
     if prompt.win is not None:
         return "win", prompt.win, "已识别可用的和牌按钮，优先和牌。"
+    if getattr(prompt, "riichi", None) is not None:
+        return "cancel", prompt.cancel, "跳过立直提示，继续等待正常切牌。"
     selected = getattr(recommendation, "selected", None)
     targets = getattr(selected, "targets", ())
     best = max(targets, key=lambda target: target.pursuit_probability, default=None)

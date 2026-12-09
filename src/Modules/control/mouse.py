@@ -57,8 +57,10 @@ class MouseController:
         self.disable()
         self.settings = settings
 
-    def click_client(self, hwnd, bbox, image_size, *, guard=None):
-        return self._perform(hwnd, bbox, image_size, guard=guard)
+    def click_client(self, hwnd, bbox, image_size, *, guard=None, reuse_position=False):
+        if not isinstance(reuse_position, bool):
+            raise ValueError("复用鼠标落点开关必须为布尔值。")
+        return self._perform(hwnd, bbox, image_size, guard=guard, reuse_position=reuse_position)
 
     def move_client(self, hwnd, bbox, image_size, *, guard=None):
         return self._perform(hwnd, bbox, image_size, guard=guard, move_only=True)
@@ -68,7 +70,7 @@ class MouseController:
             raise ValueError("滚动幅度必须是 -6～6 的非零整数。")
         return self._perform(hwnd, bbox, image_size, scroll=steps, guard=guard)
 
-    def _perform(self, hwnd, bbox, image_size, scroll=None, guard=None, move_only=False):
+    def _perform(self, hwnd, bbox, image_size, scroll=None, guard=None, move_only=False, reuse_position=False):
         if not self._action_lock.acquire(blocking=False):
             return False
         cancel, settings = self._cancel, self.settings
@@ -92,12 +94,16 @@ class MouseController:
             jitter = min(settings.jitter, w / 5, h / 5)
             end = (round(left+x+w*.5+self._rng.uniform(-jitter,jitter)), round(top+y+h*.55+self._rng.uniform(-jitter,jitter)))
             start = tuple(backend.position())
+            keep_position = (reuse_position and left+x+2 <= start[0] < left+x+w-2
+                             and top+y+2 <= start[1] < top+y+h-2)
+            if keep_position:
+                end = start
             if not backend.onScreen(*end):
                 raise MouseCancelled("目标超出主显示器可控制范围。")
             if not backend.onScreen(*start):
                 raise MouseCancelled("请先把鼠标移到主显示器。")
-            duration = self._rng.uniform(settings.move_min, settings.move_max)
-            points = trajectory(start, end, settings.curvature, max(2, round(duration*settings.sample_hz)), self._rng)
+            duration = 0 if keep_position else self._rng.uniform(settings.move_min, settings.move_max)
+            points = [] if keep_position else trajectory(start, end, settings.curvature, max(2, round(duration*settings.sample_hz)), self._rng)
             if any(not backend.onScreen(*point) for point in points):
                 points = trajectory(start, end, 0, len(points), self._rng)
 
@@ -127,6 +133,8 @@ class MouseController:
                 if cancel.wait(max(0, began+index*duration/len(points)-monotonic())):
                     raise MouseCancelled("鼠标控制已关闭。")
             check()
+            if hypot(*(actual-expected for actual, expected in zip(backend.position(), end))) > 2:
+                raise MouseCancelled("检测到手动移动鼠标，动作已停止。")
             target.check_point(end)
             if move_only:
                 return True

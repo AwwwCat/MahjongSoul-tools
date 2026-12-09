@@ -36,6 +36,16 @@ def load_stable_frames():
     return frames
 
 
+def load_max_pending_frames():
+    analysis = _config_document(CONFIG_PATH).get("analysis", {})
+    if not isinstance(analysis, dict):
+        raise ValueError("config.json 的 analysis 必须是对象。")
+    frames = analysis.get("validation_max_pending_frames", 2)
+    if isinstance(frames, bool) or not isinstance(frames, int) or not 0 <= frames <= 5:
+        raise ValueError("analysis.validation_max_pending_frames 必须是 0～5 的整数。")
+    return frames
+
+
 def validate_position(vision_result, *, waiting_for_draw=False, hand_only=False) -> ValidatedPosition:
     regions = getattr(vision_result, "regions", None)
     if not isinstance(regions, dict):
