@@ -1,31 +1,26 @@
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QSize, QTimer, Qt, Signal
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+    QDialog, QDialogButtonBox, QHBoxLayout, QListWidget, QListWidgetItem, QMessageBox, QToolButton,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .window_picker import (
     configured_window_title, find_window, is_window_open, save_window_title, visible_windows,
 )
-from .widgets import Artwork, RevealSlot, button, frame, heading, icon_label, label, layout_for
-
-
-FEATURES = (
-    ("decision", "自动决策", "智能推荐\n最佳出牌方案", "spark", "pink"),
-    ("riichi", "自动追役满", "一键追求\n役满机会", "crown", "violet"),
-    ("discards", "手摸切统计", "记录手牌数据\n分析切牌效率", "bars", "peach"),
-    ("warning", "危牌提醒", "实时提示\n危险牌张", "shield", "lilac"),
-)
+from .widgets import Artwork, RevealSlot, Toggle, button, frame, heading, icon, icon_label, label, layout_for
 
 
 class HomePage(QWidget):
     feature_requested = Signal(str)
+    feature_toggled = Signal(str, bool)
     window_target_changed = Signal(object)
     capture_requested = Signal(bool)
 
-    def __init__(self):
+    def __init__(self, features):
         super().__init__()
         self.reveal_slots = []
+        self._feature_toggles = {}
+        self._feature_settings_buttons = {}
         self._selected_window = None
         self._published_window_target = None
         self._capture_running = False
@@ -54,43 +49,67 @@ class HomePage(QWidget):
         content.addWidget(welcome)
 
         cards = QWidget()
-        row = layout_for(cards, QHBoxLayout, spacing=9)
-        for key, title, detail, symbol, tone in FEATURES:
-            tile = button("")
-            tile.setProperty("tone", tone)
-            tile.setAccessibleName(title)
-            tile.setToolTip(title)
-            tile.setMinimumSize(130, 200)
-            tile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            tile.clicked.connect(lambda checked=False, feature=key: self.feature_requested.emit(feature))
-
-            tile_layout = layout_for(tile, QVBoxLayout, (4, 14, 4, 14), 10)
-            tile_layout.addStretch()
-            graphic = icon_label(symbol, "#ffffff", 38)
-            graphic.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            tile_layout.addWidget(graphic, 0, Qt.AlignmentFlag.AlignHCenter)
-            for text, size, weight in ((title, 17, 700), (detail, 13, 500)):
-                caption = QLabel(text)
-                caption.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-                caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                caption.setStyleSheet(f"color: #ffffff; font-size: {size}px; font-weight: {weight};")
-                tile_layout.addWidget(caption)
-            arrow = icon_label("arrow", "#ffffff", 17)
-            arrow.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            tile_layout.addWidget(arrow, 0, Qt.AlignmentFlag.AlignHCenter)
-            tile_layout.addStretch()
-            slot = RevealSlot(tile)
+        cards.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        stack = layout_for(cards, QVBoxLayout, spacing=10)
+        for key, category, title, detail, symbol, color in features:
+            slot = self._feature_card(key, title, detail, symbol, color)
             self.reveal_slots.append(slot)
-            row.addWidget(slot, 1)
-        content.addWidget(cards, 1)
-        self._strategy_label = label("当前策略：等待启动工具", "statusValue")
-        self._strategy_label.setWordWrap(True)
-        self._strategy_label.setMinimumHeight(40)
-        content.addWidget(self._strategy_label)
+            stack.addWidget(slot)
+        content.addWidget(cards)
+        content.addStretch()
         column.addWidget(panel, 1)
         column.addWidget(self._status_bar())
         layout.addWidget(right, 7)
         QTimer.singleShot(0, self._update_window_status)
+
+    def _feature_card(self, key, title, detail, symbol, color):
+        card = frame("card")
+        card.setFixedHeight(76)
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        row = layout_for(card, QHBoxLayout, (14, 10, 14, 10), 10)
+        row.addWidget(icon_label(symbol, color, 26))
+        text = QVBoxLayout()
+        text.setSpacing(3)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(6)
+        title_row.addWidget(label(title, "cardTitle"))
+        settings = QToolButton()
+        settings.setIcon(icon("settings"))
+        settings.setIconSize(QSize(18, 18))
+        settings.setFixedSize(24, 24)
+        settings.setAutoRaise(True)
+        settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        settings.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        settings.setStyleSheet(
+            "QToolButton, QToolButton:hover, QToolButton:pressed, QToolButton:focus { "
+            "border: none; background: transparent; padding: 0; }"
+        )
+        settings.setAccessibleName(f"打开{title}设置")
+        settings.setToolTip(f"打开{title}设置")
+        settings.clicked.connect(lambda checked=False: self.feature_requested.emit(key))
+        self._feature_settings_buttons[key] = settings
+        title_row.addWidget(settings)
+        title_row.addStretch()
+        text.addLayout(title_row)
+        description = label(detail, "muted")
+        description.setWordWrap(True)
+        description.setMinimumWidth(0)
+        description.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        text.addWidget(description)
+        row.addLayout(text, 1)
+        toggle = Toggle(f"{title}总开关")
+        toggle.toggled.connect(lambda enabled: self.feature_toggled.emit(key, enabled))
+        self._feature_toggles[key] = toggle
+        row.addWidget(toggle)
+        return RevealSlot(card)
+
+    def set_feature_enabled(self, key, enabled):
+        toggle = self._feature_toggles[key]
+        blocked = toggle.blockSignals(True)
+        try:
+            toggle.setChecked(bool(enabled))
+        finally:
+            toggle.blockSignals(blocked)
 
     def attach_artwork_layer(self, parent):
         self._artwork = Artwork(
@@ -235,17 +254,6 @@ class HomePage(QWidget):
             "停止截图和识别" if running else "启动截图和识别"
         )
         self._capture_button.setEnabled(self._selected_window is not None)
-        if not running:
-            self.set_strategy_info(None, "工具已停止")
-
-    def set_strategy_info(self, recommendation, status=""):
-        if recommendation is not None:
-            self._strategy_label.setText(recommendation.reason)
-            self._strategy_label.setToolTip(recommendation.reason)
-        elif status:
-            self._strategy_label.setToolTip(status)
-            if "结算" in status or "整局已结束" in status or "工具已停止" in status:
-                self._strategy_label.setText(f"当前策略：{status}")
 
     def set_capture_info(self, capture_ms, vision_ms, analysis_status=""):
         self._status_label.setToolTip(

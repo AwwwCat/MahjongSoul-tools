@@ -35,7 +35,6 @@ from .widgets import (
 
 
 CATEGORIES = (
-    ("基本功能", "sakura"),
     ("自动决策", "spark"),
     ("自动役满", "crown"),
     ("牌库计算", "tile"),
@@ -45,30 +44,30 @@ CATEGORIES = (
 
 FEATURES = (
     (
-        "decision", 1, "自动决策", "根据局势提供出牌建议",
+        "decision", 0, "自动决策", "根据局势提供出牌建议",
         "sakura", "#d95a7b",
     ),
     (
-        "riichi", 2, "自动役满", "提示并追踪可能的役满机会",
+        "riichi", 1, "自动役满", "提示并追踪可能的役满机会",
         "crown", "#c27642",
     ),
     (
-        "calculator", 3, "牌库计算", "计算剩余牌张与出现概率",
+        "calculator", 2, "牌库计算", "计算剩余牌张与出现概率",
         "grid", "#d95a7b",
     ),
     (
-        "warning", 4, "危牌提醒", "提示可能放铳的危险牌张",
+        "warning", 3, "危牌提醒", "提示可能放铳的危险牌张",
         "shield", "#d95a7b",
     ),
 )
 
 MORE_ITEMS = (
     (
-        "discards", 5, "手摸切统计", "统计手牌切牌次数与效率",
+        "discards", 4, "手摸切统计", "统计手牌切牌次数与效率",
         "bars", "#c27642",
     ),
     (
-        "extensions", 5, "其它扩展功能", "查看扩展工具入口",
+        "extensions", 4, "其它扩展功能", "查看扩展工具入口",
         "settings", "#9466ad",
     ),
 )
@@ -99,7 +98,6 @@ class FunctionPage(QWidget):
         self.reveal_slots = []
         self._feature_enabled = {feature[0]: False for feature in FEATURES}
         self._feature_controls = {}
-        self._master_toggles = {}
         self._local_toggles = {}
         self._more_actions = {}
         self._yakuman_sliders = {}
@@ -121,7 +119,7 @@ class FunctionPage(QWidget):
 
         body = QWidget()
         content = layout_for(body, QVBoxLayout, (0, 2, 0, 0), 17)
-        self._heading = heading(CATEGORIES[0][0], "管理功能总开关")
+        self._heading = heading(CATEGORIES[0][0], "设置本功能的开关")
         self._title = self._heading.layout().itemAt(0).widget()
         content.addWidget(self._heading)
         scroll = QScrollArea()
@@ -238,34 +236,16 @@ class FunctionPage(QWidget):
 
     def _build_pages(self):
         for key, category, title, detail, icon, color in FEATURES:
-            slot, toggle = self._make_switch_card(
-                f"{title}总开关",
-                f"{detail}；此处控制该功能的总开关",
-                icon,
-                color,
-                wide=True,
-            )
-            self._master_toggles[key] = toggle
-            self._register_feature_control(key, toggle)
-            toggle.toggled.connect(
-                lambda checked, feature_key=key: self._set_feature_enabled(
-                    feature_key,
-                    checked,
-                )
-            )
-            self._items[0].append(slot)
-
             local_slot, local_toggle = self._make_switch_card(
                 title,
                 f"开启或关闭{title}",
                 icon,
                 color,
-                wide=False,
             )
             self._local_toggles[key] = local_toggle
             self._register_feature_control(key, local_toggle)
             local_toggle.toggled.connect(
-                lambda checked, feature_key=key: self._set_feature_enabled(
+                lambda checked, feature_key=key: self.set_feature_enabled(
                     feature_key,
                     checked,
                 )
@@ -282,8 +262,8 @@ class FunctionPage(QWidget):
             self._more_actions[key] = action
             self._items[category].append(slot)
 
-    def _make_switch_card(self, title, detail, icon_name, color, wide):
-        slot, row, glyph = self._card_base(title, detail, icon_name, color, wide)
+    def _make_switch_card(self, title, detail, icon_name, color):
+        slot, row, glyph = self._card_base(title, detail, icon_name, color)
         slot._content.setToolTip("")
         toggle = Toggle(f"{title}开关")
         row.addWidget(toggle, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -295,7 +275,6 @@ class FunctionPage(QWidget):
             detail,
             icon_name,
             color,
-            wide=False,
         )
         action = button("", "arrow")
         action.setFixedSize(32, 32)
@@ -311,29 +290,17 @@ class FunctionPage(QWidget):
         row.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
         return slot, action
 
-    def _card_base(self, title, detail, icon_name, color, wide):
+    def _card_base(self, title, detail, icon_name, color):
         card = frame("card")
-        if wide:
-            card.setMinimumHeight(110)
-            card.setMaximumHeight(110)
-            icon_size = 34
-            margins = (14, 10, 13, 10)
-            spacing = 12
-            text_spacing = 5
-        else:
-            card.setMinimumHeight(68)
-            card.setMaximumHeight(76)
-            icon_size = 26
-            margins = (11, 6, 12, 6)
-            spacing = 10
-            text_spacing = 2
+        card.setMinimumHeight(68)
+        card.setMaximumHeight(76)
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         card.setToolTip(detail)
-        row = layout_for(card, QHBoxLayout, margins, spacing)
-        glyph = icon_label(icon_name, color, icon_size)
+        row = layout_for(card, QHBoxLayout, (11, 6, 12, 6), 10)
+        glyph = icon_label(icon_name, color, 26)
         row.addWidget(glyph)
         text = QVBoxLayout()
-        text.setSpacing(text_spacing)
+        text.setSpacing(2)
         text.addWidget(label(title, "cardTitle"))
         description = label(detail, "muted")
         description.setWordWrap(True)
@@ -404,8 +371,13 @@ class FunctionPage(QWidget):
         self._yakuman_value_labels[target_id] = value_label
         return RevealSlot(card)
 
-    def _set_feature_enabled(self, key, enabled):
+    def set_feature_enabled(self, key, enabled):
+        if key not in self._feature_enabled:
+            raise KeyError(key)
+        enabled = bool(enabled)
         if self._syncing:
+            return
+        if self._feature_enabled[key] == enabled:
             return
         self._syncing = True
         try:
@@ -448,12 +420,10 @@ class FunctionPage(QWidget):
         self._title.setText(CATEGORIES[index][0])
         self._heading.layout().itemAt(1).widget().setText(
             {
-                0: "管理自动决策、自动役满、牌库计算和危牌提醒的总开关",
-                5: "查看统计与扩展工具",
+                4: "查看统计与扩展工具",
             }.get(index, "设置本功能的开关")
         )
-        wide = index == 0
-        self._grid.setColumnStretch(1, 1 if wide else 0)
+        self._grid.setColumnStretch(1, 0)
         self.reveal_slots.clear()
         for category, slots in self._items.items():
             for slot in slots:
@@ -461,11 +431,7 @@ class FunctionPage(QWidget):
                 if category != index:
                     slot.hide()
         for slot in self._items[index]:
-            if wide:
-                row, column = divmod(len(self.reveal_slots), 2)
-            else:
-                row, column = len(self.reveal_slots), 0
-            self._grid.addWidget(slot, row, column)
+            self._grid.addWidget(slot, len(self.reveal_slots), 0)
             slot.show()
             self.reveal_slots.append(slot)
 
@@ -491,7 +457,8 @@ class FunctionPage(QWidget):
             self._show_category(index)
             return self._local_toggles[key]
         if key in self._more_actions:
-            self._category_buttons.button(5).setChecked(True)
-            self._show_category(5)
+            index = next(item[1] for item in MORE_ITEMS if item[0] == key)
+            self._category_buttons.button(index).setChecked(True)
+            self._show_category(index)
             return self._more_actions[key]
         raise KeyError(key)

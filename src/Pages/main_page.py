@@ -30,7 +30,7 @@ else:
     from ..Modules.control import ControlAdapter
     from ..Modules.control.hotkeys import GlobalHotkeys
     from ..Modules.vision import MahjongVision
-from .function_page import FunctionPage
+from .function_page import FEATURES, FunctionPage
 from .home_page import HomePage
 from .more_page import MorePage
 from .setting_page import SettingPage
@@ -262,13 +262,14 @@ class MainWindow(QWidget):
         self._navigation.idClicked.connect(self._navigate)
         outer.addWidget(navigation, 0, Qt.AlignmentFlag.AlignRight)
 
-        self._home = HomePage()
+        self._home = HomePage(FEATURES)
         self._capture_pipeline = None
         self._capture_target = None
         self._animations_enabled = True
         self._run_minimized = False
         self._hand_only = False
         self._functions = FunctionPage()
+        self._connect_feature_controls()
         self._settings = SettingPage()
         self._control = ControlAdapter(settings=self._settings.control_preferences())
         self._hotkeys = GlobalHotkeys(self)
@@ -295,6 +296,12 @@ class MainWindow(QWidget):
         self._settings.preferences_saved.connect(self._apply_preferences)
         self._apply_preferences(*self._settings.preferences())
         self._setup_mouse_notifications()
+
+    def _connect_feature_controls(self):
+        self._home.feature_toggled.connect(self._functions.set_feature_enabled)
+        self._functions.feature_toggled.connect(self._home.set_feature_enabled)
+        for key, *_ in FEATURES:
+            self._home.set_feature_enabled(key, self._functions.feature_enabled(key))
 
     def _setup_mouse_notifications(self):
         self._notified_mouse_enabled = self._control.enabled
@@ -411,8 +418,6 @@ class MainWindow(QWidget):
     def _on_capture_frame(self, update):
         state = "鼠标控制已开启" if self._control.enabled else "鼠标控制已关闭"
         control_status = getattr(update.control_result, "status", "")
-        self._home.set_strategy_info(getattr(update.analysis_result, "recommendation", None),
-                                     control_status or getattr(update.analysis_result, "status", ""))
         self._home.set_capture_info(
             update.capture_ms, update.vision_ms,
             "\n".join(filter(None, (state, getattr(update.analysis_result, "status", ""), control_status))),

@@ -1,11 +1,12 @@
 import json
 import os
-from pathlib import Path
 
 
 if __package__ == "Pages":
+    from config_document import loads_config, set_config_value
     from runtime_paths import PROJECT_ROOT
 else:
+    from ..config_document import loads_config, set_config_value
     from ..runtime_paths import PROJECT_ROOT
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 DEFAULT_VERSION = "0.2.0"
@@ -13,8 +14,7 @@ DEFAULT_VERSION = "0.2.0"
 
 def load_config():
     try:
-        with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
-            config = json.load(config_file)
+        config = loads_config(CONFIG_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (OSError, json.JSONDecodeError) as error:
@@ -38,29 +38,24 @@ def announcement_read():
 
 
 def set_announcement_read(read=True):
-    config = load_config()
-    announcement = config.setdefault("announcement", {})
-    if not isinstance(announcement, dict):
-        raise ValueError("config.json 的 announcement 必须是对象。")
-    announcement["read"] = bool(read)
-    _write_config(config)
+    _write_config("announcement", "read", bool(read))
 
 
 def set_window_title(title):
-    config = load_config()
-    window = config.setdefault("window", {})
-    if not isinstance(window, dict):
-        raise ValueError("config.json 的 window 必须是对象。")
-    window["title"] = title
-    _write_config(config)
+    _write_config("window", "title", title)
 
 
-def _write_config(config):
+def _write_config(section, key, value):
+    try:
+        with CONFIG_PATH.open("r", encoding="utf-8", newline="") as config_file:
+            text = config_file.read()
+    except FileNotFoundError:
+        text = "{}\n"
+    updated = set_config_value(text, section, key, value)
     temporary_path = CONFIG_PATH.with_suffix(".json.tmp")
     try:
         with temporary_path.open("w", encoding="utf-8", newline="\n") as config_file:
-            json.dump(config, config_file, ensure_ascii=False, indent=2)
-            config_file.write("\n")
+            config_file.write(updated)
         os.replace(temporary_path, CONFIG_PATH)
     except OSError as error:
         try:
