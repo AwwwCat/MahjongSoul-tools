@@ -9,6 +9,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from .widgets import APP_NAME
+
 
 class AnnouncementDialog(QDialog):
     def __init__(self, markdown, version, parent=None):
@@ -23,7 +25,7 @@ class AnnouncementDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
-        title = QLabel(f"欢迎使用雀魂小工具箱  v{version}")
+        title = QLabel(f"欢迎使用{APP_NAME}  v{version}")
         title.setStyleSheet("font-size: 20px; font-weight: 700;")
         layout.addWidget(title)
 

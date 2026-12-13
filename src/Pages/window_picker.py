@@ -2,20 +2,14 @@ import ctypes
 import sys
 from ctypes import wintypes
 
-from .config import load_config, set_window_title
-
-DEFAULT_WINDOW_TITLE = "雀魂麻將"
+from .config import DEFAULT_WINDOW_TITLE, set_window_title, window_title
 
 
 def configured_window_title():
     try:
-        config = load_config()
+        return window_title()
     except (OSError, ValueError):
         return DEFAULT_WINDOW_TITLE
-
-    window = config.get("window", {}) if isinstance(config, dict) else {}
-    title = window.get("title") if isinstance(window, dict) else None
-    return title if isinstance(title, str) and title else DEFAULT_WINDOW_TITLE
 
 
 def save_window_title(title):

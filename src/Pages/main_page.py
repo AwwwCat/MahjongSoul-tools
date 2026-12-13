@@ -42,6 +42,7 @@ from .more_page import MorePage
 from .setting_page import SettingPage
 from .window_picker import activate_window
 from .widgets import (
+    APP_NAME,
     ART_DIR,
     THEME,
     VERSION,
@@ -65,7 +66,7 @@ class TitleBar(QWidget):
         logo_label = label("")
         logo_label.setPixmap(logo.pixmap(QSize(40, 40), 2))
         row.addWidget(logo_label)
-        row.addWidget(label("雀魂小工具箱", "titlebar"))
+        row.addWidget(label(APP_NAME, "titlebar"))
         row.addWidget(label(f"v{VERSION}", "version"))
         row.addStretch()
         for item in (row.itemAt(i).widget() for i in range(3)):
@@ -283,7 +284,7 @@ class MainWindow(QWidget):
     def __init__(self):
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
-        self.setWindowTitle("雀魂小工具箱")
+        self.setWindowTitle(APP_NAME)
         self.setStyleSheet(THEME)
         apply_tooltip_theme(QApplication.instance())
         self._background = QPixmap(str(ART_DIR / "background.png"))
@@ -378,7 +379,7 @@ class MainWindow(QWidget):
         if QSystemTrayIcon.isSystemTrayAvailable():
             self._tray = QSystemTrayIcon(self.windowIcon(), self)
             state = "鼠标控制已开启" if self._control.enabled else "鼠标控制已关闭"
-            self._tray.setToolTip(f"雀魂小工具箱 · {state}")
+            self._tray.setToolTip(f"{APP_NAME} · {state}")
             self._tray.activated.connect(self._on_tray_activated)
             self._tray.show()
         # Also observe cancellation inside the capture worker; tray APIs stay on the GUI thread.
@@ -395,7 +396,7 @@ class MainWindow(QWidget):
         if self._tray is None:
             return
         state = "鼠标控制已开启" if enabled else "鼠标控制已关闭"
-        self._tray.setToolTip(f"雀魂小工具箱 · {state}")
+        self._tray.setToolTip(f"{APP_NAME} · {state}")
         if not self._settings.mouse_notifications_enabled() or not QSystemTrayIcon.supportsMessages():
             return
         detail = "鼠标自动化已启用，请保持雀魂窗口在前台。" if enabled else "鼠标自动化已停止。"

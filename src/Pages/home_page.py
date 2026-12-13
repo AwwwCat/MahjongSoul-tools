@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from .window_picker import (
     configured_window_title, find_window, is_window_open, save_window_title, visible_windows,
 )
-from .widgets import Artwork, RevealSlot, Toggle, button, frame, heading, icon, icon_label, label, layout_for
+from .widgets import APP_NAME, Artwork, RevealSlot, Toggle, button, frame, heading, icon, icon_label, label, layout_for
 
 
 class HomePage(QWidget):
@@ -45,7 +45,7 @@ class HomePage(QWidget):
         welcome = QWidget()
         welcome_row = layout_for(welcome, QHBoxLayout, spacing=12)
         welcome_row.addWidget(icon_label("sakura", "#ec7697", 40), 0, Qt.AlignmentFlag.AlignVCenter)
-        welcome_row.addWidget(heading("欢迎使用雀魂小工具箱！", "愿今天的对局也能顺利～"), 1)
+        welcome_row.addWidget(heading(f"欢迎使用{APP_NAME}！", "愿今天的对局也能顺利～"), 1)
         content.addWidget(welcome)
 
         cards = QWidget()

@@ -9,14 +9,14 @@ if __package__:
     )
     from .Pages.announcement_dialog import AnnouncementDialog
     from .Pages.main_page import MainWindow
-    from .Pages.widgets import VERSION, apply_tooltip_theme
+    from .Pages.widgets import APP_NAME, VERSION, apply_tooltip_theme
 else:
     from Pages.config import (
         PROJECT_ROOT, announcement_read, set_announcement_read,
     )
     from Pages.announcement_dialog import AnnouncementDialog
     from Pages.main_page import MainWindow
-    from Pages.widgets import VERSION, apply_tooltip_theme
+    from Pages.widgets import APP_NAME, VERSION, apply_tooltip_theme
 
 
 def _show_announcement(window):
@@ -55,6 +55,7 @@ def main():
             from smoke_test import run
         return run(sys.argv[2])
     app = QApplication(sys.argv)
+    app.setApplicationDisplayName(APP_NAME)
     apply_tooltip_theme(app)
     window = MainWindow()
     window.show()

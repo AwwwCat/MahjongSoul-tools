@@ -3,6 +3,7 @@ from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QMessageBox, QVBoxLayout, QWidget
 
 from .widgets import (
+    APP_NAME,
     ART_DIR,
     Artwork,
     PROJECT_ROOT,
@@ -57,7 +58,7 @@ class MorePage(QWidget):
             0,
             Qt.AlignmentFlag.AlignHCenter,
         )
-        app_title = label("雀魂工具箱", "heading")
+        app_title = label(APP_NAME, "heading")
         app_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hero_layout.addWidget(app_title)
         tagline = label("为雀魂玩家准备的轻量工具箱", "subheading")

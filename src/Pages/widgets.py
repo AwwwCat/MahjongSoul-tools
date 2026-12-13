@@ -28,9 +28,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import PROJECT_ROOT, app_version
+from .config import PROJECT_ROOT, app_name, app_version
 
 ART_DIR = PROJECT_ROOT / "resources" / "ui"
+APP_NAME = app_name()
 VERSION = app_version()
 INK = "#572536"
 ROSE = "#ad4d68"
