@@ -1,12 +1,12 @@
 import json
-from pathlib import Path
-
 
 if __package__.startswith("Modules"):
     from runtime_paths import PROJECT_ROOT
 else:
     from ...runtime_paths import PROJECT_ROOT
+
 CONFIG_PATH = PROJECT_ROOT / "config.json"
+CLASSIFIER_BACKENDS = ("template", "hybrid", "model", "yolo")
 
 DEFAULT_CONFIG = {
     "match_score_threshold": 0.55,
@@ -28,7 +28,8 @@ DEFAULT_CONFIG = {
     "temporal_box_tolerance": 6,
     "temporal_brightness_tolerance": 4,
     "temporal_pixel_noise_tolerance": 4,
-    "meld_match_score_threshold": 0.62,
+    "river_match_score_threshold": 0.70,
+    "meld_match_score_threshold": 0.70,
     "tile_model": "yolo",
     "yolo_device": "cpu",
     "yolo_batch_size": 16,
@@ -99,12 +100,11 @@ def _merge_config(overrides):
 
 
 def load_config():
-    if not CONFIG_PATH.exists():
-        return _merge_config({})
     try:
-        with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
-            document = json.load(config_file)
-    except (OSError, json.JSONDecodeError) as error:
+        document = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _merge_config({})
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"无法读取配置文件 {CONFIG_PATH}: {error}") from error
     if not isinstance(document, dict):
         raise ValueError("config.json 顶层必须是对象。")

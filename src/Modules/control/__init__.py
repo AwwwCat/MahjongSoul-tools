@@ -4,7 +4,20 @@ from random import Random
 from time import monotonic
 
 from .config import ControlSettings
-from .mouse import MouseController
+from .mouse import FrameExpired, MouseController
+
+
+FRAME_MAX_AGE = 2.0
+
+
+def table_read_only_reason(result, fallback_players=4):
+    metadata = getattr(result, "metadata", None) or {}
+    players = metadata.get("players", fallback_players)
+    if players == 3:
+        return "三人麻将仅观察牌桌，暂不自动操作。"
+    if players != 4:
+        return "等待确认牌桌人数。"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -28,8 +41,18 @@ class ControlAdapter:
         self._frame = None
         self._last_action = float("-inf")
         self._decision_enabled = False
-        self._acted_key = None
         self._call_matcher = None
+        self._hand_only = False
+        self._call_evaluator = None
+        self._needs_park = False
+        self._settlement = settlement
+        self._settlement_stage = None
+        self._settlement_attempts = 0
+        self._settlement_sent_at = float("-inf")
+        self._hold_settlement_cursor = False
+        self.reset_round()
+
+    def _reset_reactions(self):
         self._call_key = None
         self._call_frames = 0
         self._call_started_at = 0
@@ -38,25 +61,27 @@ class ControlAdapter:
         self._call_attempts = 0
         self._call_missing = 0
         self._river_prefixes = {}
-        self._hand_only = False
         self._river_offer_tracker = None
-        self._call_evaluator = None
         self._offered_tile = None
         self._offer_at = 0
         self._last_recommendation = None
         self._expected_hand = None
-        self._needs_park = False
+
+    def reset_round(self):
+        """Forget the last table without changing mouse permission or lobby progress."""
+        self._reset_reactions()
+        self._acted_key = None
         self._table_active = False
         self._table_missing = 0
-        self._settlement = settlement
-        self._settlement_stage = None
-        self._settlement_attempts = 0
-        self._settlement_sent_at = float("-inf")
-        self._hold_settlement_cursor = False
 
     @property
     def enabled(self):
         return self.mouse.enabled
+
+    @property
+    def friendly_start_active(self):
+        return (self.enabled and self.settings.auto_start and self.settings.room == "friendly"
+                and not self._table_active)
 
     def enable(self):
         if self.enabled:
@@ -94,47 +119,58 @@ class ControlAdapter:
             raise ValueError("仅手牌控制开关必须为布尔值。")
         if enabled != self._hand_only:
             self._hand_only = enabled
-            self._river_offer_tracker = None
-            self._river_prefixes.clear()
-            self._offered_tile = None
-            self._offer_at = 0
-            self._last_recommendation = None
-            self._expected_hand = None
-            self._call_key = None
-            self._call_frames = 0
-            self._call_sent = False
-            self._call_attempts = 0
-            self._call_missing = 0
+            self._reset_reactions()
 
     def set_target(self, hwnd):
         self.disable()
         self.hwnd = hwnd
         self._frame = None
-        self._table_active = False
-        self._table_missing = 0
-        self._acted_key = None
+        self.reset_round()
         self._settlement_stage = None
         self._hold_settlement_cursor = False
-        self._last_recommendation = None
-        self._expected_hand = None
-        self._river_prefixes.clear()
-        self._river_offer_tracker = None
-        self._offered_tile = None
-        self._call_sent = False
         if self._automation is not None:
             self._automation.reset()
 
-    def _fresh(self, frame):
+    def _fresh(self, frame, *, reserve=0.0):
         stamp = datetime.fromisoformat(frame.captured_at)
-        return stamp.tzinfo is not None and 0 <= (datetime.now(timezone.utc)-stamp).total_seconds() <= 2
+        return (stamp.tzinfo is not None
+                and 0 <= (datetime.now(timezone.utc)-stamp).total_seconds() <= FRAME_MAX_AGE - reserve)
+
+    def _send_input(self, frame, bbox, *, size=None, scroll=0, reuse_position=False, skip_reaction=False):
+        """Drop stale input without committing it or changing automation permission."""
+        reserve = (0 if skip_reaction else self.settings.reaction_min) + (0 if reuse_position else self.settings.move_min)
+        if reserve >= FRAME_MAX_AGE:
+            return False, "最短反应与移动时间已达到截图有效期，请缩短鼠标时间设置。"
+        if not self._fresh(frame, reserve=reserve):
+            return False, "截图剩余时间不足，等待新截图。"
+        if size is None:
+            size = (frame.pixels.shape[1], frame.pixels.shape[0])
+
+        def guard():
+            return self._fresh(frame)
+
+        try:
+            if scroll:
+                return self.mouse.scroll_client(self.hwnd, bbox, size, scroll, guard=guard), ""
+            options = {"reuse_position": True} if reuse_position else {}
+            if skip_reaction:
+                options["skip_reaction"] = True
+            return self.mouse.click_client(self.hwnd, bbox, size, guard=guard, **options), ""
+        except FrameExpired as error:
+            return False, str(error)
 
     def process_frame(self, frame):
         self._frame = frame
+        observation = getattr(frame, "observation", None)
+        if (getattr(observation, "phase", None) in {"playing", "unknown"}
+                and table_read_only_reason(observation)):
+            return ControlResult()
         if self.enabled and frame.hwnd == self.hwnd:
             result = self._process_settlement(frame)
             if result.handled or result.status:
                 return result
-        if self.enabled and self._needs_park and frame.hwnd == self.hwnd:
+        if (self.enabled and self._needs_park and frame.hwnd == self.hwnd
+                and not (self.friendly_start_active and getattr(observation, "lobby_matches", None))):
             self._park_mouse(frame)
             self._needs_park = False
         if self._table_active or not self.enabled or not self.settings.auto_start or frame.hwnd != self.hwnd:
@@ -142,29 +178,36 @@ class ControlAdapter:
         if self._automation is None:
             from .automation import AutoStart
             self._automation = AutoStart()
-        plan = self._automation.plan(frame.pixels, self.settings)
+        plan = (self._automation.plan(frame.pixels, self.settings, matches=observation.lobby_matches or {},
+                                      room_status=observation.lobby_status)
+                if observation is not None else self._automation.plan(frame.pixels, self.settings))
         interval = 0 if self.settings.lobby_no_interval else self.settings.action_interval
         if plan.bbox is None or monotonic()-self._last_action < interval:
             return ControlResult(status=plan.status, handled=plan.handled)
-        if not self._fresh(frame):
-            return ControlResult(status="截图已过期，等待下一帧。", handled=True)
-        size = (frame.pixels.shape[1], frame.pixels.shape[0])
-        if plan.scroll:
-            performed = self.mouse.scroll_client(self.hwnd, plan.bbox, size, plan.scroll, guard=lambda: self._fresh(frame))
-        else:
-            performed = self.mouse.click_client(self.hwnd, plan.bbox, size, guard=lambda: self._fresh(frame))
+        performed, waiting = self._send_input(
+            frame, plan.bbox, scroll=plan.scroll,
+            skip_reaction=self.friendly_start_active and self.settings.lobby_no_interval)
+        if waiting:
+            return ControlResult(status=waiting, handled=True)
         if performed:
             self._last_action = monotonic()
             self._automation.committed(plan.template)
             if plan.template.startswith(("friendly_start_ready_", "mode_")):
                 self._park_mouse(frame)
+                self._needs_park = False
         return ControlResult(performed, plan.template, plan.status, True)
 
     def _process_settlement(self, frame):
-        if self._settlement is None:
-            from .settlement import SettlementMatcher
-            self._settlement = SettlementMatcher()
-        plan = self._settlement.match(frame.pixels)
+        observation = getattr(frame, "observation", None)
+        if observation is not None:
+            plan = observation.settlement
+            if plan is None:
+                return ControlResult(status="等待有效的 16:9 游戏画面。", handled=True)
+        else:
+            if self._settlement is None:
+                from .settlement import SettlementMatcher
+                self._settlement = SettlementMatcher()
+            plan = self._settlement.match(frame.pixels)
         if plan.stage is None:
             self._settlement_stage = None
             self._settlement_attempts = 0
@@ -173,23 +216,19 @@ class ControlAdapter:
             self._settlement_stage = plan.stage
             self._settlement_attempts = 0
             self._settlement_sent_at = float("-inf")
-        self._table_active = False
-        self._acted_key = self._expected_hand = self._last_recommendation = None
-        self._offered_tile = None
-        self._river_prefixes.clear()
-        self._river_offer_tracker = None
+        self.reset_round()
         action = {"type": "settlement", "stage": plan.stage}
         if plan.stage == "match" and not self.settings.auto_start:
             return ControlResult(action=action, status="整局已结束；未开启自动开局，等待手动确认。", handled=True)
-        if plan.bbox is None or not self._fresh(frame):
+        if plan.bbox is None:
             return ControlResult(action=action, status=plan.status, handled=True)
         if self._settlement_attempts >= 2:
             return ControlResult(action=action, status="结算确认未退出，已暂停重复点击。", handled=True)
         if monotonic()-self._settlement_sent_at < 2:
             return ControlResult(action=action, status="已点击结算确认，等待页面退出。", handled=True)
-        size = (frame.pixels.shape[1], frame.pixels.shape[0])
-        options = {"reuse_position": True} if plan.stage == "hand" else {}
-        performed = self.mouse.click_client(self.hwnd, plan.bbox, size, guard=lambda: self._fresh(frame), **options)
+        performed, waiting = self._send_input(frame, plan.bbox, reuse_position=plan.stage == "hand")
+        if waiting:
+            return ControlResult(action=action, status=waiting, handled=True)
         if performed:
             self._settlement_attempts += 1
             self._settlement_sent_at = self._last_action = monotonic()
@@ -220,32 +259,36 @@ class ControlAdapter:
     def execute(self, analysis_result) -> ControlResult:
         if not self.enabled or not self._decision_enabled or self.hwnd is None or self._frame is None:
             return ControlResult(status="鼠标控制或自动决策未开启。")
-        if self.settings.players == 3:
-            return ControlResult(status="三人麻将目前支持自动开局，牌桌识别适配完成前暂不自动切牌。")
+        reason = table_read_only_reason(getattr(analysis_result, "vision_result", None), self.settings.players)
+        if reason:
+            return ControlResult(status=reason)
         if not getattr(analysis_result, "decision_ready", False) or analysis_result.discard_tile is None:
             return ControlResult(status="等待可靠的切牌建议。")
         if self._frame.hwnd != self.hwnd or not self._fresh(self._frame):
             return ControlResult(status="等待目标窗口的新截图。")
         if monotonic()-self._last_action < self.settings.action_interval:
             return ControlResult(status="等待动作间隔。")
-        from ..analysis.yakuman.evaluator import _label_to_tile
+        from ..state import label_id as _label_to_tile
         result = analysis_result.vision_result
         frame = self._frame
-        candidates = [tile for name in ("hand", "draw") for tile in result.regions.get(name, {}).get("tiles", [])]
-        key = tuple((name, tuple(tile.get("label") for tile in result.regions.get(name, {}).get("tiles", []))) for name in ("hand", "draw"))
+        regions = result.regions
+        hand = {name: regions.get(name, {}).get("tiles", []) for name in ("hand", "draw")}
+        key = tuple((name, tuple(tile.get("label") for tile in tiles)) for name, tiles in hand.items())
         if key == self._acted_key:
             return ControlResult(status="已发送切牌，等待牌面变化。")
-        candidates = [tile for tile in candidates if _label_to_tile(tile.get("label")) == analysis_result.discard_tile]
+        indexed = [(_label_to_tile(tile.get("label")), tile) for tiles in hand.values() for tile in tiles]
+        candidates = [tile for number, tile in indexed if number == analysis_result.discard_tile]
         candidates.sort(key=lambda tile: tile["label"].startswith("0"))
         if not candidates:
             return ControlResult(status="建议牌不在当前手牌中。")
-        performed = self.mouse.click_client(self.hwnd, candidates[0]["bbox"], result.image_size, guard=lambda: self._fresh(frame))
+        performed, waiting = self._send_input(frame, candidates[0]["bbox"], size=result.image_size)
+        if waiting:
+            return ControlResult(status=waiting, handled=True)
         if performed:
             self._last_action = monotonic()
             self._acted_key = key
             self._last_recommendation = getattr(analysis_result, "recommendation", None)
-            expected = [_label_to_tile(tile["label"]) for name in ("hand", "draw")
-                        for tile in result.regions.get(name, {}).get("tiles", [])]
+            expected = [number for number, _ in indexed]
             expected.remove(analysis_result.discard_tile)
             self._expected_hand = tuple(sorted(expected))
             self._park_mouse(frame, from_bbox=candidates[0]["bbox"], vision_result=result)
@@ -292,14 +335,18 @@ class ControlAdapter:
             return
 
     def process_reactions(self, frame, vision_result):
+        reason = table_read_only_reason(vision_result, self.settings.players)
+        if reason:
+            return ControlResult(status=reason, handled=True)
         from .reactions import CallMatcher, RiverOfferTracker, choose_call
-        from ..analysis.validation import validate_position
-        from ..analysis.yakuman.evaluator import _label_to_tile, _validate_tiles
+        from ..analysis.actions import confirmed_call_context
+        from ..state import label_id as _label_to_tile
         now = monotonic()
+        regions = vision_result.regions
         if self._hand_only:
             if self._river_offer_tracker is None:
                 self._river_offer_tracker = RiverOfferTracker()
-            self._offered_tile = self._river_offer_tracker.update(vision_result.regions, now)
+            self._offered_tile = self._river_offer_tracker.update(regions, now)
             self._offer_at = self._river_offer_tracker.first_seen
             if hasattr(vision_result, "offered_tile"):
                 highlighted = vision_result.offered_tile
@@ -312,7 +359,7 @@ class ControlAdapter:
                     except ValueError:
                         pass
         for name in (() if self._hand_only else ("river_right", "river_top", "river_left")):
-            region = vision_result.regions.get(name, {})
+            region = regions.get(name, {})
             labels = tuple(tile.get("label") for tile in region.get("tiles", []))
             if region.get("complete") is not True or any(label is None for label in labels):
                 continue
@@ -321,9 +368,13 @@ class ControlAdapter:
                 self._offered_tile = _label_to_tile(labels[-1])
                 self._offer_at = now
             self._river_prefixes[name] = labels
-        if self._call_matcher is None:
-            self._call_matcher = CallMatcher()
-        prompt = self._call_matcher.match(frame.pixels)
+        observation = getattr(frame, "observation", None)
+        if observation is not None:
+            prompt = observation.call_prompt
+        else:
+            if self._call_matcher is None:
+                self._call_matcher = CallMatcher()
+            prompt = self._call_matcher.match(frame.pixels)
         if prompt is None:
             self._call_missing += 1
             if self._call_missing >= 2:
@@ -346,19 +397,9 @@ class ControlAdapter:
             self._call_sent = False
         if self._call_frames < 2 or not self.enabled or not self._decision_enabled or frame.hwnd != self.hwnd:
             return ControlResult(status="等待鸣牌按钮稳定或开启控制。", handled=True)
-        concealed = ()
-        offered = None
-        try:
-            position = validate_position(vision_result, waiting_for_draw=True, hand_only=self._hand_only)
-            concealed = position.concealed
-            if now-self._offer_at <= 3 and tuple(sorted(concealed)) == self._expected_hand:
-                offered = self._offered_tile
-                if self._hand_only and offered is not None:
-                    own_meld_tiles = tuple(tile for meld in position.melds for tile in meld.tiles)
-                    _validate_tiles(concealed + own_meld_tiles + (offered,))
-        except ValueError:
-            # 自家牌或当前来牌不可信时只允许跳过，不用历史牌河补答案。
-            offered = None
+        concealed, offered = confirmed_call_context(
+            vision_result, hand_only=self._hand_only, expected_hand=self._expected_hand,
+            offered_tile=self._offered_tile, offer_age=now-self._offer_at)
         if (prompt.win is None and getattr(prompt, "riichi", None) is None
                 and offered is None and getattr(vision_result, "offered_tile", None) is not None
                 and now-self._call_started_at < .75):
@@ -370,10 +411,11 @@ class ControlAdapter:
             return accepted, reason
         evaluate = evaluate_call if self._call_evaluator else None
         name, bbox, reason = choose_call(prompt, self._last_recommendation, offered, concealed, evaluator=evaluate)
-        if bbox is None or now-self._last_action < self.settings.action_interval or not self._fresh(frame):
+        if bbox is None or now-self._last_action < self.settings.action_interval:
             return ControlResult(status="等待可用的鸣牌响应按钮。", handled=True)
-        performed = self.mouse.click_client(self.hwnd, bbox, (frame.pixels.shape[1], frame.pixels.shape[0]),
-                                            guard=lambda: self._fresh(frame))
+        performed, waiting = self._send_input(frame, bbox)
+        if waiting:
+            return ControlResult(status=waiting, handled=True)
         if performed:
             self._last_action = monotonic()
             self._call_sent = True

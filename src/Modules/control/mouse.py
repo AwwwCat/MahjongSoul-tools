@@ -11,6 +11,10 @@ class MouseCancelled(RuntimeError):
     pass
 
 
+class FrameExpired(MouseCancelled):
+    """The input was not sent. Re-evaluate the next captured frame."""
+
+
 def trajectory(start, end, curvature, steps, rng):
     dx, dy = end[0] - start[0], end[1] - start[1]
     length = max(1, hypot(dx, dy))
@@ -57,10 +61,13 @@ class MouseController:
         self.disable()
         self.settings = settings
 
-    def click_client(self, hwnd, bbox, image_size, *, guard=None, reuse_position=False):
+    def click_client(self, hwnd, bbox, image_size, *, guard=None, reuse_position=False, skip_reaction=False):
         if not isinstance(reuse_position, bool):
             raise ValueError("复用鼠标落点开关必须为布尔值。")
-        return self._perform(hwnd, bbox, image_size, guard=guard, reuse_position=reuse_position)
+        if not isinstance(skip_reaction, bool):
+            raise ValueError("跳过反应等待开关必须为布尔值。")
+        return self._perform(hwnd, bbox, image_size, guard=guard, reuse_position=reuse_position,
+                             skip_reaction=skip_reaction)
 
     def move_client(self, hwnd, bbox, image_size, *, guard=None):
         return self._perform(hwnd, bbox, image_size, guard=guard, move_only=True)
@@ -70,7 +77,8 @@ class MouseController:
             raise ValueError("滚动幅度必须是 -6～6 的非零整数。")
         return self._perform(hwnd, bbox, image_size, scroll=steps, guard=guard)
 
-    def _perform(self, hwnd, bbox, image_size, scroll=None, guard=None, move_only=False, reuse_position=False):
+    def _perform(self, hwnd, bbox, image_size, scroll=None, guard=None, move_only=False, reuse_position=False,
+                 skip_reaction=False):
         if not self._action_lock.acquire(blocking=False):
             return False
         cancel, settings = self._cancel, self.settings
@@ -107,35 +115,34 @@ class MouseController:
             if any(not backend.onScreen(*point) for point in points):
                 points = trajectory(start, end, 0, len(points), self._rng)
 
-            def check():
+            def check(expected=None, tolerance=20):
                 if cancel.is_set():
                     raise MouseCancelled("鼠标控制已关闭。")
-                if guard is not None and not guard():
-                    raise MouseCancelled("截图已过期，动作已停止。")
                 if target.bounds() != initial:
                     raise MouseCancelled("窗口移动或失去焦点，动作已停止。")
                 backend.failSafeCheck()
+                if expected is not None:
+                    actual = backend.position()
+                    if hypot(actual[0]-expected[0], actual[1]-expected[1]) > tolerance:
+                        raise MouseCancelled("检测到手动移动鼠标，动作已停止。")
+                if guard is not None and not guard():
+                    raise FrameExpired("截图已过期，已取消本次动作，等待新截图。")
 
             check()
-            if cancel.wait(self._rng.uniform(settings.reaction_min, settings.reaction_max)):
+            if not skip_reaction and cancel.wait(self._rng.uniform(settings.reaction_min, settings.reaction_max)):
                 raise MouseCancelled("鼠标控制已关闭。")
             previous = start
             began = monotonic()
             for index, point in enumerate(points, 1):
-                check()
-                actual = tuple(backend.position())
-                if hypot(actual[0]-previous[0], actual[1]-previous[1]) > 20:
-                    raise MouseCancelled("检测到手动移动鼠标，动作已停止。")
+                check(previous)
                 if not backend.onScreen(*point):
                     raise MouseCancelled("轨迹超出主显示器范围。")
                 backend.moveTo(*point, duration=0, _pause=False)
                 previous = point
                 if cancel.wait(max(0, began+index*duration/len(points)-monotonic())):
                     raise MouseCancelled("鼠标控制已关闭。")
-            check()
-            if hypot(*(actual-expected for actual, expected in zip(backend.position(), end))) > 2:
-                raise MouseCancelled("检测到手动移动鼠标，动作已停止。")
             target.check_point(end)
+            check(end, tolerance=2)
             if move_only:
                 return True
             if scroll is not None:
@@ -146,6 +153,9 @@ class MouseController:
             if cancel.wait(settings.click_hold):
                 raise MouseCancelled("鼠标控制已关闭。")
             return True
+        except FrameExpired:
+            # Expiry precedes mouseDown/scroll. Keep the user's current permission.
+            raise
         except Exception:
             self.disable()
             raise

@@ -1,6 +1,5 @@
 from dataclasses import asdict, dataclass
 import math
-from pathlib import Path
 
 from PySide6.QtCore import QSettings
 

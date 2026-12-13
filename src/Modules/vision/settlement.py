@@ -1,13 +1,13 @@
 """Confirm recognized settlement screens, without using fixed blind clicks."""
 
 from dataclasses import dataclass
-from pathlib import Path
 import re
 
 import cv2
 import numpy as np
 
 from .config import PROJECT_ROOT
+from .geometry import valid_scene_image
 
 
 @dataclass(frozen=True)
@@ -98,20 +98,23 @@ class SettlementMatcher:
                 return "hand"
         return None
 
+    def reset(self):
+        self._key, self._frames = None, 0
+
     def match(self, image):
-        if image.ndim != 3 or min(image.shape[:2]) < 64 or abs(image.shape[1]/image.shape[0]/(16/9)-1) > .015:
-            self._key, self._frames = None, 0
+        if not valid_scene_image(image):
+            self.reset()
             return SettlementPlan()
         reference = cv2.resize(image, (1366, 768), interpolation=cv2.INTER_AREA)
         candidates = self._buttons(reference)
         if not candidates:
-            self._key, self._frames = None, 0
+            self.reset()
             return SettlementPlan()
         if self._error:
             return SettlementPlan(status=self._error)
         if self._reader is None:
             try:
-                from ..vision.text import TextReader
+                from .text import TextReader
                 self._reader = TextReader()
             except (ImportError, OSError, ValueError, RuntimeError) as error:
                 self._error = f"结算文字识别不可用：{error}"
@@ -125,7 +128,7 @@ class SettlementMatcher:
                     break
         stage = self._stage(reference) if len(accepted) == 1 else None
         if stage is None:
-            self._key, self._frames = None, 0
+            self.reset()
             return SettlementPlan(status="已识别确认按钮，尚未确认结算类型。" if len(accepted) == 1 else "")
         box = accepted[0]
         # Quantization avoids a one-pixel glow animation resetting stability.

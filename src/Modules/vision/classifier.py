@@ -6,7 +6,7 @@ from .config import PROJECT_ROOT, VISION_CONFIG
 def create_tile_classifier():
     selected = VISION_CONFIG.get("tile_model", "yolo")
     if selected != "yolo":
-        raise ValueError("vision.tile_model 仅支持 yolo；旧 sight 模型已移除。")
+        raise ValueError("vision.tile_model 仅支持 yolo。")
     from .yolo_classifier import YoloTileClassifier
 
     return YoloTileClassifier(

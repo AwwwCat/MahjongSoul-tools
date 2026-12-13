@@ -85,7 +85,18 @@ def _face_quad(normalized: np.ndarray, threshold: float, minimum_area: float):
         dtype=np.float32,
     )
     if len({tuple(point) for point in quad}) != 4:
-        return None
+        # A foreshortened trapezoid can have the same extreme for both right corners.
+        # Reorder the observed vertices only if the top and bottom are distinguishable.
+        by_y = points[np.argsort(points[:, 1])]
+        if by_y[1, 1] >= by_y[2, 1]:
+            return None
+        tl, tr = sorted(by_y[:2], key=lambda point: point[0])
+        bl, br = sorted(by_y[2:], key=lambda point: point[0])
+        if max(tl[0], bl[0]) >= min(tr[0], br[0]):
+            return None
+        quad = np.array([tl, tr, br, bl], dtype=np.float32)
+        if not cv2.isContourConvex(quad):
+            return None
     return quad
 
 

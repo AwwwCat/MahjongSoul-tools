@@ -1,0 +1,7 @@
+{
+  "model": "ch_PP-OCRv4_rec_infer.onnx",
+  "model_sha256": "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
+  "source": "https://github.com/RapidAI/RapidOCR/tree/v1.4.4",
+  "license": "Apache-2.0",
+  "engine": "ONNX Runtime CPUExecutionProvider，仅读取结算标题和确认按钮"
+}

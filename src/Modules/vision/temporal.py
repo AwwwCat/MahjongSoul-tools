@@ -109,12 +109,12 @@ class TileHistory:
         observation.classification = classification
         observation.classified_at = now
         observation.classification_face = (
-            observation.face.copy() if classification.get("label") is not None else None
+            observation.face.copy() if classification.get("label") is not None or classification.get("is_back") is True else None
         )
 
     def reusable(self, observation, now):
         return (
-            observation.classification.get("label") is not None
+            (observation.classification.get("label") is not None or observation.classification.get("is_back") is True)
             and (self.refresh_seconds == 0 or now - observation.classified_at < self.refresh_seconds)
         )
 

@@ -2,7 +2,22 @@
 import cv2
 import numpy as np
 
+from .config import VISION_CONFIG
 from .templates import face_surface_mask
+
+
+def valid_scene_image(image):
+    """Scene and button coordinates are calibrated for 16:9 BGR frames."""
+    if (not isinstance(image, np.ndarray) or image.dtype != np.uint8
+            or image.ndim != 3 or image.shape[2] != 3):
+        return False
+    height, width = image.shape[:2]
+    if min(height, width) < 64:
+        return False
+    ref_width, ref_height = VISION_CONFIG["reference_size"]
+    ratio = width / height
+    return (abs(ratio / (16 / 9) - 1) <= .015
+            and abs(ratio / (ref_width / ref_height) - 1) <= VISION_CONFIG["aspect_tolerance"])
 
 
 def row_boundary_visible(image, box, boundary):
@@ -74,7 +89,10 @@ def variable_river(boxes, grid, image, diagnostics=None, recover_missing=True):
     if not typical:return None
     normal_width=float(np.median([b[2] for b in typical]))
     normal_height=float(np.median([b[3] for b in typical]))
-    def sideways(box):return box[2]>1.22*normal_width and box[3]<.95*normal_height
+    def sideways(box):
+        w,h=box[2:4]
+        # On a deep top river, distant rows lower the median upright height.
+        return w>1.22*normal_width and (h<.95*normal_height or (w>=1.35*h and h<=1.1*normal_height))
     if not any(sideways(b['bbox']) for b in boxes):return None
     origin=np.asarray(grid['origin'],float)
     direction=basis[:,0]/pitch
@@ -82,6 +100,10 @@ def variable_river(boxes, grid, image, diagnostics=None, recover_missing=True):
     for tile in boxes:
         x,y,w,h=tile['bbox']
         coordinate=inverse@(np.array([x+w/2,y+h/2])-origin)
+        if 'slot' in tile:
+            row, column = tile['slot']
+            rows.setdefault(row, []).append((column, tile))
+            continue
         row=int(round(coordinate[1]))
         if 0<=row<grid['rows'] and abs(coordinate[1]-row)<=.48:
             rows.setdefault(row,[]).append((float(coordinate[0]),tile))
@@ -95,14 +117,19 @@ def variable_river(boxes, grid, image, diagnostics=None, recover_missing=True):
         count=0
         for column in range(grid['columns']):
             center=origin+basis@np.array([column,row])+direction*extra
-            chosen=None
-            for tile in pending:
-                x,y,w,h=tile['bbox']
-                actual=np.array([x+w/2,y+h/2])
-                expected=center+direction*(w-normal_width)/2
-                if abs(float((actual-expected)@direction))<=grid['tolerance']:
-                    chosen=tile
-                    break
+            # A new riichi must not reassign already confirmed slots in older rows.
+            chosen = next((t for t in pending if t.get('slot') == (row, column)), None)
+            if chosen is None:
+                for tile in pending:
+                    if 'slot' in tile:
+                        continue
+                    x, y, w, h = tile['bbox']
+                    actual = np.array([x+w/2, y+h/2])
+                    # Perspective also widens upright tiles near the edge of the table.
+                    expected = center + direction*(w-normal_width)/2 if sideways(tile['bbox']) else center
+                    if abs(float((actual-expected)@direction)) <= grid['tolerance']:
+                        chosen = tile
+                        break
             if chosen is None:
                 if not recover_missing:break
                 # A missing detection is recoverable only with actual pale surface.

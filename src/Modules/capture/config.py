@@ -1,20 +1,18 @@
 import json
-from pathlib import Path
-
 
 if __package__.startswith("Modules"):
     from runtime_paths import PROJECT_ROOT
 else:
     from ...runtime_paths import PROJECT_ROOT
+
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 DEFAULT_INTERVAL_MS = 200
 
 
 def capture_interval_ms():
     try:
-        with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
-            config = json.load(config_file)
-    except (OSError, json.JSONDecodeError):
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return DEFAULT_INTERVAL_MS
 
     capture = config.get("capture", {}) if isinstance(config, dict) else {}
