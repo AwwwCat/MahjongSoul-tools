@@ -1,3 +1,7 @@
+import ctypes
+import sys
+import warnings
+from ctypes import wintypes
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -22,6 +26,7 @@ if __package__ == "Pages":
     from Modules.capture import CapturePipeline, capture_interval_ms
     from Modules.control import ControlAdapter
     from Modules.control.hotkeys import GlobalHotkeys
+    from Modules.state import REQUIRED
     from Modules.vision import MahjongVision
 else:
     from ..Modules.analysis import AnalysisEngine
@@ -29,6 +34,7 @@ else:
     from ..Modules.capture import CapturePipeline, capture_interval_ms
     from ..Modules.control import ControlAdapter
     from ..Modules.control.hotkeys import GlobalHotkeys
+    from ..Modules.state import REQUIRED
     from ..Modules.vision import MahjongVision
 from .function_page import FEATURES, FunctionPage
 from .home_page import HomePage
@@ -226,6 +232,53 @@ class PageHost(QWidget):
             self._focus_target = None
 
 
+_WM_NCCALCSIZE = 0x0083
+_GWL_STYLE = -16
+_WS_CAPTION = 0x00C00000
+_WS_SYSMENU = 0x00080000
+_WS_MINIMIZEBOX = 0x00020000
+_WS_MAXIMIZEBOX = 0x00010000
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
+_DWMWA_BORDER_COLOR = 34
+_DWMWCP_ROUND = 2
+_DWMWA_COLOR_NONE = 0xFFFFFFFE
+
+
+def _enable_native_minimize(hwnd):
+    """Keep Windows' caption animation while Qt paints the entire window."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.LONG)
+    user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, wintypes.UINT)
+    style = user32.GetWindowLongW(hwnd, _GWL_STYLE)
+    if not style:
+        raise ctypes.WinError(ctypes.get_last_error())
+    desired = (style | _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX) & ~_WS_MAXIMIZEBOX
+    if style == desired:
+        return
+    if not user32.SetWindowLongW(hwnd, _GWL_STYLE, desired):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    # FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER | NOACTIVATE
+    flags = 0x0020 | 0x0002 | 0x0001 | 0x0004 | 0x0010
+    if not user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, flags):
+        error = ctypes.WinError(ctypes.get_last_error())
+        user32.SetWindowLongW(hwnd, _GWL_STYLE, style)
+        raise error
+
+    if sys.getwindowsversion().build >= 22000:
+        dwm = ctypes.WinDLL("dwmapi")
+        dwm.DwmSetWindowAttribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+        # Keep the same system corners on first show and restore, without a colored outline.
+        for attribute, value in ((_DWMWA_WINDOW_CORNER_PREFERENCE, _DWMWCP_ROUND),
+                                 (_DWMWA_BORDER_COLOR, _DWMWA_COLOR_NONE)):
+            option = wintypes.DWORD(value)
+            status = dwm.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(option), ctypes.sizeof(option))
+            if status < 0:
+                warnings.warn(f"系统未应用窗口外观属性 {attribute}（{status:#x}）。", RuntimeWarning)
+
+
 class MainWindow(QWidget):
     def __init__(self):
         super().__init__(None, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
@@ -296,6 +349,22 @@ class MainWindow(QWidget):
         self._settings.preferences_saved.connect(self._apply_preferences)
         self._apply_preferences(*self._settings.preferences())
         self._setup_mouse_notifications()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if QApplication.platformName() == "windows" and not event.spontaneous():
+            try:
+                _enable_native_minimize(int(self.winId()))
+            except OSError as error:
+                warnings.warn(f"无法启用系统最小化动画，保留默认窗口行为。{error}", RuntimeWarning)
+
+    def nativeEvent(self, event_type, message):
+        if bytes(event_type) == b"windows_generic_MSG":
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == _WM_NCCALCSIZE:
+                # Keep the proposed rectangle as the client area, including the title bar.
+                return True, 0
+        return super().nativeEvent(event_type, message)
 
     def _connect_feature_controls(self):
         self._home.feature_toggled.connect(self._functions.set_feature_enabled)
@@ -398,7 +467,7 @@ class MainWindow(QWidget):
             interval_ms=capture_interval_ms(),
             vision_factory=MahjongVision,
             vision_regions=self._vision_regions(),
-            analysis=AnalysisEngine(YakumanAdvisor(self._analysis_config()),hand_only=self._hand_only),
+            analysis=AnalysisEngine(YakumanAdvisor(self._analysis_config()), hand_only=self._hand_only),
             control=self._control,
         )
         self._capture_pipeline = pipeline
@@ -412,8 +481,7 @@ class MainWindow(QWidget):
             self.showMinimized()
 
     def _vision_regions(self):
-        return ("hand", "draw", "meld_self", "river_self", "river_right", "river_top", "river_left",
-                "meld_right", "meld_top", "meld_left") if self._hand_only else None
+        return REQUIRED if self._hand_only else None
 
     def _on_capture_frame(self, update):
         state = "鼠标控制已开启" if self._control.enabled else "鼠标控制已关闭"

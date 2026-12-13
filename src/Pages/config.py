@@ -1,23 +1,23 @@
 import json
 import os
-
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 if __package__ == "Pages":
-    from config_document import loads_config, set_config_value
     from runtime_paths import PROJECT_ROOT
 else:
-    from ..config_document import loads_config, set_config_value
     from ..runtime_paths import PROJECT_ROOT
+
 CONFIG_PATH = PROJECT_ROOT / "config.json"
 DEFAULT_VERSION = "0.2.0"
 
 
 def load_config():
     try:
-        config = loads_config(CONFIG_PATH.read_text(encoding="utf-8"))
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"无法读取配置文件 {CONFIG_PATH}: {error}") from error
 
     if not isinstance(config, dict):
@@ -46,20 +46,20 @@ def set_window_title(title):
 
 
 def _write_config(section, key, value):
+    config = load_config()
+    group = config.setdefault(section, {})
+    if not isinstance(group, dict):
+        raise ValueError(f"config.json 的 {section} 必须是对象。")
+    group[key] = value
+    updated = json.dumps(config, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    temporary_path = None
     try:
-        with CONFIG_PATH.open("r", encoding="utf-8", newline="") as config_file:
-            text = config_file.read()
-    except FileNotFoundError:
-        text = "{}\n"
-    updated = set_config_value(text, section, key, value)
-    temporary_path = CONFIG_PATH.with_suffix(".json.tmp")
-    try:
-        with temporary_path.open("w", encoding="utf-8", newline="\n") as config_file:
+        with NamedTemporaryFile("w", dir=CONFIG_PATH.parent, prefix=CONFIG_PATH.name + ".",
+                                suffix=".tmp", encoding="utf-8", newline="\n", delete=False) as config_file:
+            temporary_path = Path(config_file.name)
             config_file.write(updated)
         os.replace(temporary_path, CONFIG_PATH)
     except OSError as error:
-        try:
+        if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise OSError(f"无法写入配置文件 {CONFIG_PATH}: {error}") from error
