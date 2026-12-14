@@ -115,6 +115,8 @@ class CapturePipeline(QThread):
         try:
             capture = self._capture_factory(self.hwnd)
             vision = self._vision_factory()
+            if isinstance(vision, MahjongVision):
+                vision.enable_stream_location()
             tracked = getattr(vision, "supports_state_tracking", False) is True
             tracker = TableTracker() if tracked else None
             regions = self._vision_regions
@@ -194,6 +196,8 @@ class CapturePipeline(QThread):
                         raw_vision_result = vision_result
                         vision_result = tracker.update(vision_result, phase=scene.phase, metadata=scene.metadata)
                         table_state = vision_result
+                        if isinstance(vision, MahjongVision):
+                            vision.set_confirmed_riichi(table_state.metadata.get("riichi") or {})
                     vision_ms = (perf_counter_ns() - vision_started) / 1_000_000
                     observer = getattr(self._control, "observe_vision", None)
                     if callable(observer):

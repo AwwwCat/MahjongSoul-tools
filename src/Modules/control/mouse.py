@@ -15,6 +15,17 @@ class FrameExpired(MouseCancelled):
     """The input was not sent. Re-evaluate the next captured frame."""
 
 
+class FrameGuard:
+    """Check both immediate freshness and the time left for a planned movement."""
+
+    def __init__(self, fresh, frame):
+        self.fresh = fresh
+        self.frame = frame
+
+    def __call__(self, reserve=0.0):
+        return self.fresh(self.frame, reserve=reserve)
+
+
 def trajectory(start, end, curvature, steps, rng):
     dx, dy = end[0] - start[0], end[1] - start[1]
     length = max(1, hypot(dx, dy))
@@ -129,8 +140,13 @@ class MouseController:
                     raise FrameExpired("截图已过期，已取消本次动作，等待新截图。")
 
             check()
-            if not skip_reaction and cancel.wait(self._rng.uniform(settings.reaction_min, settings.reaction_max)):
+            reaction = 0 if skip_reaction else self._rng.uniform(settings.reaction_min, settings.reaction_max)
+            if isinstance(guard, FrameGuard) and not guard(reaction + duration + .05):
+                raise FrameExpired("截图剩余时间不足以完成移动，等待新截图。")
+            if reaction and cancel.wait(reaction):
                 raise MouseCancelled("鼠标控制已关闭。")
+            if isinstance(guard, FrameGuard) and not guard(duration + .05):
+                raise FrameExpired("反应等待后截图剩余时间不足，等待新截图。")
             previous = start
             began = monotonic()
             for index, point in enumerate(points, 1):

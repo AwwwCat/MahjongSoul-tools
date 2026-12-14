@@ -8,7 +8,8 @@ import numpy as np
 
 from ..state import canonical
 from .templates import DEFAULT_SKIN, REQUIRED_LABELS, TILE_SKINS, TEMPLATE_ROOT, TileTemplateBank, face_surface_mask, normalize_face, surface_views
-from .config import CLASSIFIER_BACKENDS, VISION_CONFIG
+from .config import CLASSIFIER_BACKENDS, VISION_CONFIG, PROJECT_ROOT
+from .locator import RegionLocator
 from .temporal import TileHistory
 from .backs import TileBackReference
 from .geometry import grid_edges_visible, row_boundary_visible, split_touching, variable_river
@@ -376,6 +377,16 @@ def _hand_tiles(image, base_rect, config):
     return boxes
 
 
+def _face_angles(config, tile):
+    rotation = config.get("rotation", 0)
+    if config["kind"] not in {"river", "meld"}:
+        return (rotation,)
+    turns = ((rotation + 90) % 360, (rotation + 270) % 360)
+    if tile.get("orientation_detected"):
+        return turns if tile.get("sideways") else (rotation,)
+    return (rotation, *turns)
+
+
 def _grid_slot(box, grid):
     x, y, width, height = box
     point = np.array((x + width / 2, y + height / 2), dtype=np.float64)
@@ -474,6 +485,7 @@ def _split_grid_contour(box, grid):
 def _contour_tiles(image, name, config, origin, degrees, original_crop_size, diagnostics=None):
     minimum_width, minimum_height = config["min_size"]
     maximum_width, maximum_height = config["max_size"]
+    side_river = name in {"river_left", "river_right"}
     candidates = {}
     thresholds = [BODY_VALUE_MIN]
     if config["kind"] == "meld":
@@ -484,9 +496,25 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
             mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), dtype=np.uint8))
         else:
             mask = _body_mask(image, value_min=value_min)
+        # Perspective makes neighbouring bounding rectangles overlap. Keep the
+        # live mask of the two newest tiles, never pixels from an older frame.
+        frontier = []
+        for x, y, width, height in config.get("frontier_boxes", ()):
+            patch = mask[max(0,y):max(0,y+height), max(0,x):max(0,x+width)]
+            frontier.append((patch, patch.copy()))
         for locked in config.get("locked_boxes", ()):
             x, y, width, height = locked["bbox"]
+            if name == "river_self":
+                # The front edge of a discard can cover the top of the next
+                # row before that new tile has a confirmed frontier box.
+                grid = config["grid"]
+                row, column = locked["slot"]
+                midline = round(grid["origin"][1] + column * grid["basis"][0][1]
+                                + (row + .5) * grid["basis"][1][1])
+                height = min(height, max(0, midline - y))
             mask[max(0,y):max(0,y+height), max(0,x):max(0,x+width)] = 0
+        for patch, current_pixels in frontier:
+            patch[:] = current_pixels
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for contour in contours:
             area = cv2.contourArea(contour)
@@ -512,7 +540,13 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
                     continue
             if config['kind'] in {'meld', 'kita'}:
                 nominal=config.get('tile_size',{'meld_self':(47,65),'meld_top':(35,40)}.get(name,(27,43)))
-                pieces=split_touching(image,contour_box,nominal)
+                # Near the viewer a single side meld grows in both dimensions.
+                # A tall glyph stroke is not a seam between two tiles.
+                if (name in {"meld_left", "meld_right"}
+                        and width * nominal[1] < 1.5 * height * nominal[0]):
+                    pieces = [contour_box]
+                else:
+                    pieces = split_touching(image, contour_box, nominal)
                 # The clock can join the first exposed north into a much wider blob.
                 # Only recover its calibrated slot when the top-left edge is present.
                 if (name == "kita_self" and pieces[0][2] > maximum_width
@@ -520,7 +554,10 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
                     pieces[0] = (18, 31, *nominal)
             elif 'grid' in config:
                 grid=config['grid']
-                nominal=(np.linalg.norm(grid['basis'][0])*.9,np.linalg.norm(grid['basis'][1])*.85)
+                pitch = np.linalg.norm(grid['basis'][0])
+                # The central stroke of a sideways wind can look like a seam.
+                # Use the full side-seat pitch when testing for two tiles.
+                nominal = (pitch if side_river else pitch * .9, np.linalg.norm(grid['basis'][1]) * .85)
                 # Keep a single sideways tile intact; use real seams for columns.
                 if height<1.6*np.linalg.norm(grid['basis'][1]):
                     pieces=split_touching(image,contour_box,nominal)
@@ -531,6 +568,25 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
             for x, y, width, height in pieces:
                 if name == "kita_self" and abs(y-31) > 3:
                     continue
+                if side_river and len(pieces) > 1 and width > 1.22 * pitch:
+                    # A split piece inherits its taller neighbour's box. Exclude
+                    # detached pixels from the preceding row before testing tilt.
+                    surface = mask[y:y+height, x:x+width]
+                    count, _, stats, _ = cv2.connectedComponentsWithStats(surface)
+                    if count <= 1:
+                        continue
+                    component = stats[1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])]
+                    y += int(component[cv2.CC_STAT_TOP])
+                    height = int(component[cv2.CC_STAT_HEIGHT])
+                # A slanted group can be taller than its individual tiles. Fit
+                # narrow split pieces to their own surface before aspect checks.
+                if name in {"meld_left", "meld_right"} and len(pieces) > 1 and width < .35 * height:
+                    surface = mask[y:y+height, x:x+width]
+                    rows = np.flatnonzero(np.count_nonzero(surface, axis=1) >= width * config["minimum_fill"])
+                    if not rows.size:
+                        continue
+                    y += int(rows[0])
+                    height = int(rows[-1] - rows[0] + 1)
                 if not minimum_width <= width <= maximum_width or not minimum_height <= height <= maximum_height:
                     continue
                 aspect = width / height
@@ -561,10 +617,12 @@ def _contour_tiles(image, name, config, origin, degrees, original_crop_size, dia
     if config["kind"] in {"river", "meld", "kita"}:
         # A disconnected pale island inside a dark glyph can form a second
         # external contour. It is part of the enclosing tile, not another tile.
+        # Allow a one-pixel contour edge discrepancy on compressed river faces.
+        padding = 1 if config["kind"] == "river" else 0
         local_boxes = [item for item in local_boxes if "slot" in item or not any(
-            outer[0] <= item["bbox"][0] and outer[1] <= item["bbox"][1]
-            and outer[0]+outer[2] >= item["bbox"][0]+item["bbox"][2]
-            and outer[1]+outer[3] >= item["bbox"][1]+item["bbox"][3]
+            outer[0]-padding <= item["bbox"][0] and outer[1]-padding <= item["bbox"][1]
+            and outer[0]+outer[2]+padding >= item["bbox"][0]+item["bbox"][2]
+            and outer[1]+outer[3]+padding >= item["bbox"][1]+item["bbox"][3]
             and outer[2]*outer[3] > 1.5*item["bbox"][2]*item["bbox"][3]
             for outer in candidates)]
     if "grid" in config and config["kind"] == "river":
@@ -626,6 +684,7 @@ class MahjongVision:
     supports_state_tracking = True
 
     def __init__(self, template_dir: str | Path | None = None, *, skin: str = DEFAULT_SKIN):
+        self._locator = None
         if skin not in TILE_SKINS:
             choices = ", ".join(TILE_SKINS)
             raise VisionError(f"Unknown tile skin {skin!r}. Choose one of: {choices}.")
@@ -665,10 +724,20 @@ class MahjongVision:
     def pure_model(self):
         return self.backend == "yolo"
 
+    def enable_stream_location(self):
+        directory = PROJECT_ROOT / "datasets" / "captures" if VISION_CONFIG.get("collect_regions") is True else None
+        self._locator = RegionLocator(VISION_CONFIG.get("region_locator", "yolo") == "yolo", directory)
+
+    def set_confirmed_riichi(self, seats):
+        if self._locator is not None:
+            self._locator.riichi = {f"river_{seat}" for seat, active in seats.items() if active}
+
     def set_confirmed_regions(self, regions):
         self._confirmed_regions = regions
 
     def reset_tracking(self):
+        if self._locator is not None:
+            self._locator.reset()
         self._history.begin(None)
         self._history.finish()
         self._confirmed_regions = {}
@@ -682,6 +751,18 @@ class MahjongVision:
             return None
         candidates = trusted[:-2] if name.startswith("river_") else trusted
         box = [round(value*scale[index % 2]) for index, value in enumerate(tile["bbox"])]
+        # Only the last confirmed discard can be claimed. A model crop of the
+        # preceding face may omit the rim included by the contour fallback.
+        if name.startswith("river_") and len(trusted) >= 2 and tile.get("orientation_detected"):
+            old = trusted[-2]
+            if (old.get("label") and old.get("bbox") and old.get("slot") == tile.get("slot")
+                    and bool(old.get("sideways")) == bool(tile.get("sideways"))):
+                x, y, w, h = box
+                a, b, u, v = old["bbox"]
+                overlap = (max(0, min(x+w, a+u) - max(x, a))
+                           * max(0, min(y+h, b+v) - max(y, b)))
+                if overlap > 0 and overlap >= .7 * (w*h + u*v - overlap):
+                    return old
         return next((old for old in candidates if old.get("label") is not None and old.get("bbox")
                      and max(abs(a-b) for a, b in zip(old["bbox"], box)) <= 6
                      and (not name.startswith("river_") or old.get("slot") == tile.get("slot"))), None)
@@ -700,6 +781,9 @@ class MahjongVision:
             value = VISION_CONFIG[key]
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise VisionError(f"{key} 必须是正整数。")
+        initial_limit = VISION_CONFIG.get("hybrid_initial_river_limit", 0)
+        if isinstance(initial_limit, bool) or not isinstance(initial_limit, int) or initial_limit < 0:
+            raise VisionError("hybrid_initial_river_limit 必须是非负整数。")
         for key in (
             "hybrid_retry_seconds", "temporal_difference_threshold", "temporal_refresh_seconds",
         ):
@@ -768,20 +852,50 @@ class MahjongVision:
             else:
                 original_crop_size = (crop.shape[1], crop.shape[0])
                 rotated = _rotate_region(crop, config.get("rotation", 0))
-                if incremental and config["kind"] == "river":
+                found = self._locator.locate(name, rotated, config) if self._locator else None
+                if not found and incremental and config["kind"] == "river":
                     locked = []
-                    for old in self._confirmed_regions.get(name, {}).get("tiles", [])[:-2]:
+                    frontier = []
+                    previous = self._confirmed_regions.get(name, {}).get("tiles", [])
+                    for index, old in enumerate(previous):
                         if old.get("label") is None or "slot" not in old or not old.get("bbox"):
                             continue
-                        bx, by, bw, bh = [round(value/scale[index % 2]) for index, value in enumerate(old["bbox"])]
+                        bx, by, bw, bh = [round(value/scale[axis % 2]) for axis, value in enumerate(old["bbox"])]
                         box = _rotate_box((bx-origin[0], by-origin[1], bw, bh), original_crop_size, config.get("rotation",0))
-                        locked.append({"bbox": list(box), "shape_score": old.get("shape_score",1), "slot": old["slot"]})
-                    config = {**config, "locked_boxes": locked}
-                tiles = _contour_tiles(
-                    rotated, name, config, origin,
-                    config.get("rotation", 0), original_crop_size,
-                    diagnostics,
-                )
+                        if index >= len(previous)-2:
+                            frontier.append(box)
+                        else:
+                            locked.append({"bbox": list(box), "shape_score": old.get("shape_score",1), "slot": old["slot"]})
+                    config = {**config, "locked_boxes": locked, "frontier_boxes": frontier if locked else ()}
+                if found:
+                    tiles = []
+                    upright_heights = [box[3] for box, cls, _ in found if cls == 0]
+                    for index, (box, cls, confidence) in enumerate(found):
+                        tile = _tile_from_box(name, box, confidence, origin, config["rotation"], original_crop_size)
+                        tile["orientation_detected"] = True
+                        if config["kind"] == "river":
+                            tile["slot"] = divmod(index, config["grid"]["columns"])
+                        if cls == 1:
+                            tile["sideways"] = True
+                        elif (cls == 0 and name in {"meld_left", "meld_right"} and confidence < .8
+                              and len(upright_heights) >= 3 and box[3] < .85 * np.median(upright_heights)):
+                            tile["check_orientation"] = True
+                        if cls == 2:
+                            tile["is_back"] = True
+                        tiles.append(tile)
+                    tiles.sort(key=lambda t: (t["bbox"][1], t["bbox"][0]))
+                else:
+                    tiles = _contour_tiles(
+                        rotated, name, config, origin,
+                        config.get("rotation", 0), original_crop_size,
+                        diagnostics,
+                    )
+                # At settlement the concealed row falls into the upper edge
+                # of the meld crop. A real group has at least one base tile.
+                if name == "meld_self" and found == [] and not any(
+                    t["bbox"][1] + t["bbox"][3]/2 >= origin[1] + crop.shape[0]*.4 for t in tiles
+                ):
+                    tiles = []
                 if name == "draw":
                     # Exposed tiles are smaller than concealed tiles and may enter the old draw ROI.
                     minimum_draw_height = REGIONS["hand"]["slots"][0][3]*.8
@@ -803,12 +917,11 @@ class MahjongVision:
                                 and observation.stable_frames < VISION_CONFIG["river_stable_frames"]
                             ):
                                 continue
-                        if self._is_back(face):
+                        if tile.get("is_back") or self._is_back(face):
                             continue
                         classifier_indices.append(index)
                         classifier_faces.append(face)
-                        rotation = config.get("rotation",0)
-                        classifier_rotations.append((rotation,(rotation+90)%360,(rotation+270)%360) if config["kind"] in {"river","meld"} else (rotation,))
+                        classifier_rotations.append(_face_angles(config, tile))
                 predictions = self.tile_classifier.classify_many(
                     classifier_faces, classifier_rotations
                 ) if classifier_faces else []
@@ -841,8 +954,7 @@ class MahjongVision:
                     round(tile_width * scale[0]), round(tile_height * scale[1]),
                 ]
                 if incremental and config["kind"] in {"river", "meld"}:
-                    # The two frontier tiles stay observable for append/claim and
-                    # frame gaps. Older river identities are round memory.
+                    # Geometry remains observable even when a label is reusable.
                     fixed = self._trusted_tile(name, tile, scale)
                     if fixed is not None:
                         tile.update(self._classification(fixed))
@@ -857,7 +969,7 @@ class MahjongVision:
                     visible_tiles.append(tile)
                     statistics["reused_tiles"] += 1
                     continue
-                is_back = self._is_back(face)
+                is_back = tile.get("is_back") or self._is_back(face)
                 if config["kind"] == "meld" and not is_back and normalize_face(face) is None:
                     continue
                 if (
@@ -885,7 +997,28 @@ class MahjongVision:
                         tile["classification_source"] = "yolo"
                     if self.template_bank.ready and not self.pure_model:
                         match = self.template_bank.classify(face)
-                        if self._requires_verification(match, config["kind"]):
+                        if (tile.get("check_orientation") and match.label is not None and match.orientation is not None
+                                and (match.orientation - config["rotation"]) % 180 == 90):
+                            tile["sideways"] = True
+                        if (name in {"meld_left", "meld_right"} and match.candidate in {"0m", "0p", "0s"}
+                                and (match.label is None or match.score < VISION_CONFIG["meld_match_score_threshold"])):
+                            # Perspective normalization depends on the crop's axes.
+                            rotation = config["rotation"]
+                            upright = np.ascontiguousarray(np.rot90(face, rotation // 90))
+                            retry = self.template_bank.classify(upright)
+                            statistics["template_calls"] += 1
+                            if (retry.label == match.candidate
+                                    and retry.score >= VISION_CONFIG["meld_match_score_threshold"]):
+                                match = replace(retry, orientation=(retry.orientation + rotation) % 360)
+                        # Red pin and sou can match one another after a quarter
+                        # turn. Check the face against the observed river layout.
+                        red_axis_conflict = (
+                            self.backend == "hybrid" and config["kind"] == "river"
+                            and match.label in {"0p", "0s"} and match.orientation is not None
+                            and ((match.orientation - config["rotation"]) % 180 == 90)
+                            != bool(tile.get("sideways"))
+                        )
+                        if red_axis_conflict or self._requires_verification(match, config["kind"]):
                             match = replace(match, label=None, reason="template_requires_model_verification")
                         elif (self.backend == "template" and config["kind"] in {"meld", "kita"}
                               and match.label is not None and match.score < VISION_CONFIG["meld_match_score_threshold"]):
@@ -913,8 +1046,7 @@ class MahjongVision:
                         and now - observation.model_attempt_at >= VISION_CONFIG["hybrid_retry_seconds"]
                     ))
                 ):
-                    rotation = config.get("rotation", 0)
-                    angles = (rotation,) if config["kind"] == "kita" else (rotation, (rotation+90)%360, (rotation+270)%360)
+                    angles = _face_angles(config, tile)
                     model_requests.append((observation, tile, face.copy(), angles))
                 self._history.remember(observation, self._classification(tile), now)
                 tile["bbox"] = original_box
@@ -950,6 +1082,15 @@ class MahjongVision:
             model_requests.sort(key=lambda request: request[0].model_attempt_at)
             budget = max(0, VISION_CONFIG["hybrid_max_tiles_per_frame"]-statistics["model_tiles"])
             requests = model_requests[:budget]
+            if incremental and self._locator is not None and not self._confirmed_regions:
+                # Mid-hand calibration may queue several rows at once. Only
+                # river crops may use the extra capacity before the first snapshot.
+                limit = VISION_CONFIG.get("hybrid_initial_river_limit", 0)
+                for request in model_requests[budget:]:
+                    if statistics["model_tiles"] + len(requests) >= limit:
+                        break
+                    if request[1]["region"].startswith("river_"):
+                        requests.append(request)
             predictions = self.tile_classifier.classify_many(
                 [request[2] for request in requests],
                 [request[3] for request in requests],
@@ -976,6 +1117,16 @@ class MahjongVision:
                 declared = None
             if declared or (declared == () and unfiltered_hand_count >= 12):
                 self._own_meld_count = len(declared)
+        if self._locator:
+            for name, region in result_regions.items():
+                if region["kind"] in {"river", "meld"}:
+                    self._locator.check_result(name, region)
+                    if self._locator.directory is None:
+                        continue
+                    cfg = REGIONS[name]
+                    crop, _ = _extract_region(reference, cfg["rect"])
+                    self._locator.collect(name, _rotate_region(crop, cfg["rotation"]),
+                                          region["tiles"], region["complete"])
         self._history.finish()
         return VisionResult(
             (width, height),
@@ -1118,12 +1269,13 @@ class MahjongVision:
         rotation = REGIONS[name].get("rotation", 0)
         upright = np.ascontiguousarray(np.rot90(face, rotation//90))
         views = surface_views(upright)[:budget]
-        observation.model_attempt_at = now
         # Seat orientation fixes ordinary tiles. Only a physically sideways tile
         # needs the two quarter-turn possibilities; don't maximize arbitrary views.
-        angles = (90, 270) if upright.shape[1] > 1.2*upright.shape[0] else (0,)
+        sideways = tile.get("sideways") if tile.get("orientation_detected") else upright.shape[1] > 1.2*upright.shape[0]
+        angles = (90, 270) if sideways else (0,)
         if len(views) < 2:
             return
+        observation.model_attempt_at = now
         predictions = self.tile_classifier.classify_many(views, [angles]*len(views))
         if len(predictions) != len(views):
             raise VisionError("副露牌面复核返回数量与请求数量不一致。")
@@ -1198,11 +1350,14 @@ class MahjongVision:
 
     @staticmethod
     def _classification(tile):
-        return {
+        result = {
             key: tile[key]
             for key in ("label", "is_back", "template_score", "classifier_score", "classification_source", "conflict_checked", "conflict_classifier_score", "verified_from", "meld_review_checked", "meld_classifier_score")
             if key in tile
         }
+        if tile.get("check_orientation") and tile.get("sideways"):
+            result["sideways"] = True
+        return result
 
     @staticmethod
     def _overlaps(first, second):
