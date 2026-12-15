@@ -7,8 +7,8 @@ onnxruntime-gpu>=1.23,<1.27; sys_platform == "win32"
 mahjong==2.3.0
 PyAutoGUI>=0.9.54,<0.10
 # Development/export only; excluded from the standalone application.
+ultralytics>=8.4.230,<9
 torch>=2.6,<3
-transformers>=4.36,<5
 onnx>=1.17,<2
 Pillow>=10.1,<12
 PyInstaller>=6.14,<7
