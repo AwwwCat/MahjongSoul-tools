@@ -134,6 +134,7 @@ class CapturePipeline(QThread):
         last_error = None
         while not self._stop_event.is_set():
             started = perf_counter()
+            interval = self.interval_ms / 1000
             pipeline_started = perf_counter_ns()
             try:
                 self._apply_pending_analysis()
@@ -194,6 +195,12 @@ class CapturePipeline(QThread):
                     )
                     if tracker is not None:
                         raw_vision_result = vision_result
+                        # A drawn hand or a just completed call needs a fresh
+                        # confirmation frame, not a second wait at idle cadence.
+                        count = sum(len(raw_vision_result.regions.get(n, {}).get("tiles", ()))
+                                    for n in ("hand", "draw"))
+                        if 2 <= count <= 14 and count % 3 == 2:
+                            interval = min(interval, .08)
                         vision_result = tracker.update(vision_result, phase=scene.phase, metadata=scene.metadata)
                         table_state = vision_result
                         if isinstance(vision, MahjongVision):
@@ -212,6 +219,8 @@ class CapturePipeline(QThread):
                         control_result = response
                         self._analysis.reset()
                         analysis_result = AnalysisResult(vision_result, status=response.status)
+                    elif raw_vision_result is not None and isinstance(self._analysis, AnalysisEngine):
+                        analysis_result = self._analysis.analyze(vision_result, observation=raw_vision_result)
                     else:
                         analysis_result = self._analysis.analyze(vision_result)
                 if (
@@ -260,6 +269,6 @@ class CapturePipeline(QThread):
                     self.stage_error.emit(message)
                     last_error = message
 
-            remaining = self.interval_ms / 1000 - (perf_counter() - started)
+            remaining = interval - (perf_counter() - started)
             if remaining > 0:
                 self._stop_event.wait(remaining)

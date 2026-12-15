@@ -288,6 +288,7 @@ class TableTracker:
                     metadata["kita_candidates"] = candidates
                 self._observe_kita(metadata, events, phase)
         counts_pending = False
+        observed_melds = {}
         for name in (*required, "dora"):
             current = regions.get(name)
             if not readable(current) or (name == "dora" and not 1 <= len(current["tiles"]) <= 5):
@@ -297,6 +298,15 @@ class TableTracker:
                     pending.append(name+":未确认")
                 self._candidates.pop(name, None)
                 continue
+            if name.startswith("meld_"):
+                # Confirmed regions bypass classification on the next frame.
+                # Never freeze an invalid group or use it to claim a discard.
+                try:
+                    observed_melds[name] = parse_melds(current, vertical=name in {"meld_right", "meld_left"})
+                except ValueError:
+                    pending.append(name+":副露结构未确认")
+                    self._candidates.pop(name, None)
+                    continue
             key = signature(current)
             old = None if self._calibrating or name in self._calibration_regions else self._accepted.get(name)
             old_key = signature(old) if old is not None else None
@@ -380,17 +390,13 @@ class TableTracker:
             if self._calibrating or any(reason.startswith(name+":") for reason in pending):
                 visible[name]["complete"] = False
         counts = Counter()
-        unresolved_backs = False
         for region_name, region in self._accepted.items():
             if region_name.startswith("meld_"):
-                try:
-                    groups = parse_melds(region, vertical=region_name in {"meld_right", "meld_left"})
-                    for group in groups:
-                        counts.update(LABELS[tile] for tile in group.tiles)
-                    continue
-                except ValueError:
-                    pending.append(region_name+":副露结构未确认")
-                    unresolved_backs = True
+                groups = (observed_melds[region_name] if region_name in updates else
+                          parse_melds(region, vertical=region_name in {"meld_right", "meld_left"}))
+                for group in groups:
+                    counts.update(LABELS[tile] for tile in group.tiles)
+                continue
             for tile in region["tiles"]:
                 name = canonical(tile.get("label"))
                 if name in LABELS:
@@ -403,7 +409,7 @@ class TableTracker:
             pending.append("实体牌数量矛盾")
         # Sanma counts remain partial while not all seat/skin combinations are calibrated.
         complete = (self.players != 3 and not pending and not counts_pending
-                    and "dora" in self._accepted and not unresolved_backs)
+                    and "dora" in self._accepted)
         unseen = {name: max(0, 4-counts[name]) if complete else None for name in LABELS}
         unseen.update(dict.fromkeys(excluded, 0))
         return TableSnapshot(tuple(observation.image_size), tuple(observation.reference_scale), visible,

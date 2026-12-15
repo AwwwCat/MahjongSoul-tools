@@ -4,7 +4,7 @@ from random import Random
 from time import monotonic
 
 from .config import ControlSettings
-from .mouse import FrameExpired, MouseController
+from .mouse import FrameExpired, FrameGuard, MouseController
 
 
 FRAME_MAX_AGE = 2.0
@@ -146,8 +146,7 @@ class ControlAdapter:
         if size is None:
             size = (frame.pixels.shape[1], frame.pixels.shape[0])
 
-        def guard():
-            return self._fresh(frame)
+        guard = FrameGuard(self._fresh, frame)
 
         try:
             if scroll:
@@ -176,7 +175,7 @@ class ControlAdapter:
         if self._table_active or not self.enabled or not self.settings.auto_start or frame.hwnd != self.hwnd:
             return ControlResult()
         if self._automation is None:
-            from .automation import AutoStart
+            from ..coordination import AutoStart
             self._automation = AutoStart()
         plan = (self._automation.plan(frame.pixels, self.settings, matches=observation.lobby_matches or {},
                                       room_status=observation.lobby_status)
@@ -205,7 +204,7 @@ class ControlAdapter:
                 return ControlResult(status="等待有效的 16:9 游戏画面。", handled=True)
         else:
             if self._settlement is None:
-                from .settlement import SettlementMatcher
+                from ..vision.settlement import SettlementMatcher
                 self._settlement = SettlementMatcher()
             plan = self._settlement.match(frame.pixels)
         if plan.stage is None:
@@ -338,9 +337,10 @@ class ControlAdapter:
         reason = table_read_only_reason(vision_result, self.settings.players)
         if reason:
             return ControlResult(status=reason, handled=True)
-        from .reactions import CallMatcher, RiverOfferTracker, choose_call
-        from ..analysis.actions import confirmed_call_context
+        from ..analysis.actions import choose_call, confirmed_call_context
         from ..state import label_id as _label_to_tile
+        from ..state.offers import RiverOfferTracker
+        from ..vision.calls import CallMatcher
         now = monotonic()
         regions = vision_result.regions
         if self._hand_only:
