@@ -92,6 +92,8 @@ class TileHistory:
         return observation
 
     def _similar(self, first, second):
+        if np.array_equal(first, second):
+            return True
         difference = first.astype(np.int16) - second.astype(np.int16)
         if self.brightness_tolerance:
             offset = np.median(difference, axis=(0, 1))

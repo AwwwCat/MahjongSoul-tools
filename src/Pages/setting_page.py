@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (
 
 if __package__ == "Pages":
     from Modules.control.config import ControlSettings, ROOMS, load_settings, parse_hotkey
+    from Modules.vision.config import inference_device
 else:
     from ..Modules.control.config import ControlSettings, ROOMS, load_settings, parse_hotkey
+    from ..Modules.vision.config import inference_device
 
 from .widgets import (
     LanguageComboBox, PROJECT_ROOT, RevealSlot, Toggle, button, frame, heading, icon,
@@ -242,6 +244,7 @@ class SettingPage(QWidget):
         footer.addWidget(reset)
         self._feedback = label("", "muted")
         self._feedback.setWordWrap(True)
+        self._device_combo.currentIndexChanged.connect(lambda: self._feedback.clear())
         footer.addWidget(self._feedback, 1)
         save = button("保存设置", "check", "primary", "#ffffff")
         save.setMinimumWidth(180)
@@ -303,8 +306,22 @@ class SettingPage(QWidget):
         language.setAccessibleName("界面语言")
         language.addItem("简体中文")
         rows.addWidget(self._row("语言设置", "界面显示语言", "more", language))
+        self._device_combo = LanguageComboBox()
+        for title, value in (("自动", "auto"), ("GPU (CUDA)", "cuda"), ("CPU", "cpu")):
+            self._device_combo.addItem(title, value)
+        self._device_combo.setMinimumWidth(158)
+        self.saved_device = inference_device(self._settings_path)
+        self._device_combo.setCurrentIndex(self._device_combo.findData(self.saved_device))
+        rows.addWidget(self._row("识别设备", "自动优先使用 NVIDIA 显卡，不可用时使用 CPU", "settings",
+                                 self._device_combo))
+        self._device_status = label("", "muted")
+        self._device_status.setWordWrap(True)
+        rows.addWidget(self._device_status)
         rows.addStretch()
         return section
+
+    def set_device_status(self, status):
+        self._device_status.setText(status)
 
     def _tool_settings(self):
         section, layout = self._form("工具设置", "设置牌面识别范围")
@@ -571,6 +588,7 @@ class SettingPage(QWidget):
         self._forms.setGraphicsEffect(None)
 
     def _reset(self):
+        self._device_combo.setCurrentIndex(self._device_combo.findData("auto"))
         for key, value in DEFAULTS.items():
             self._switches[key].setChecked(value)
         self._load_control_values(ControlSettings())
@@ -591,6 +609,7 @@ class SettingPage(QWidget):
             return
         for key, switch in self._switches.items():
             self._settings.setValue(key, switch.isChecked())
+        self._settings.setValue("vision/device", self._device_combo.currentData())
         for key, value in asdict(settings).items():
             self._settings.setValue(f"control/{key}", value)
         self._settings.sync()
@@ -605,4 +624,5 @@ class SettingPage(QWidget):
             return
         self._feedback.setText("设置已保存，鼠标控制需重新开启")
         self._stored_control_settings = settings
+        self.saved_device = self._device_combo.currentData()
         self.preferences_saved.emit(*self.preferences())

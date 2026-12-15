@@ -1,4 +1,6 @@
 import json
+import logging
+from configparser import ConfigParser, Error as ConfigError
 
 if __package__.startswith("Modules"):
     from runtime_paths import PROJECT_ROOT
@@ -31,7 +33,7 @@ DEFAULT_CONFIG = {
     "river_match_score_threshold": 0.70,
     "meld_match_score_threshold": 0.70,
     "tile_model": "yolo",
-    "yolo_device": "cpu",
+    "yolo_device": "auto",
     "yolo_batch_size": 16,
     "yolo_confidence_threshold": 0.8,
     "river_recover_missing_slots": True,
@@ -112,3 +114,24 @@ def load_config():
 
 
 VISION_CONFIG = load_config()
+
+
+def inference_device(settings_path=None):
+    """Read the same saved preference for the GUI and command-line capture."""
+    path = settings_path or PROJECT_ROOT / "settings.ini"
+    store = ConfigParser(interpolation=None)
+    try:
+        with open(path, encoding="utf-8-sig") as stream:
+            store.read_file(stream)
+    except FileNotFoundError:
+        pass
+    except (ConfigError, OSError, UnicodeError) as error:
+        logging.getLogger(__name__).warning("无法读取识别设备设置，使用配置默认值：%s", error)
+        store.clear()
+    value = store.get("vision", "device", fallback=VISION_CONFIG.get("yolo_device", "auto"))
+    if value == "cuda:0":
+        return "cuda"
+    if value not in ("cpu", "auto", "cuda"):
+        logging.getLogger(__name__).warning("无效识别设备 %r，改为自动选择", value)
+        return "auto"
+    return value

@@ -3,6 +3,7 @@ import sys
 import warnings
 from ctypes import wintypes
 from dataclasses import replace
+from functools import partial
 from types import MappingProxyType
 
 from PySide6.QtCore import (
@@ -55,6 +56,20 @@ from .widgets import (
     sakura,
     waves,
 )
+
+
+def _device_status(info, preference):
+    names = {"cuda": "GPU", "cpu": "CPU"}
+    classifier = info.get("classifier", {}).get("device")
+    locations = info.get("locator_devices", {})
+    devices = (classifier, locations.get("river"), locations.get("meld"))
+    details = "  ·  ".join(
+        f"{title} {names.get(device, fallback)}"
+        for title, device, fallback in zip(("单牌", "牌河", "副露"), devices, ("模板", "轮廓", "轮廓"))
+    )
+    if preference == "cuda" and "cpu" in devices:
+        details += "（部分或全部模型已回退到 CPU）"
+    return details
 
 
 class TitleBar(QWidget):
@@ -325,6 +340,7 @@ class MainWindow(QWidget):
         self._functions = FunctionPage()
         self._connect_feature_controls()
         self._settings = SettingPage()
+        self._vision_device = self._settings.saved_device
         self._control = ControlAdapter(settings=self._settings.control_preferences())
         self._hotkeys = GlobalHotkeys(self)
         self._hotkeys.activated.connect(self._set_mouse_enabled)
@@ -436,6 +452,7 @@ class MainWindow(QWidget):
             self._capture_pipeline.wait()
             self._capture_pipeline = None
         self._home.set_capture_running(False)
+        self._settings.set_device_status("")
         self._capture_target = target
 
     def _toggle_capture_pipeline(self, enabled):
@@ -446,6 +463,7 @@ class MainWindow(QWidget):
                 self._capture_pipeline.wait()
                 self._capture_pipeline = None
             self._home.set_capture_running(False)
+            self._settings.set_device_status("")
             return
 
         if self._capture_target is None:
@@ -466,12 +484,13 @@ class MainWindow(QWidget):
         pipeline = CapturePipeline(
             self._capture_target[0],
             interval_ms=capture_interval_ms(),
-            vision_factory=MahjongVision,
+            vision_factory=partial(MahjongVision, device=self._vision_device),
             vision_regions=self._vision_regions(),
             analysis=AnalysisEngine(YakumanAdvisor(self._analysis_config()), hand_only=self._hand_only),
             control=self._control,
         )
         self._capture_pipeline = pipeline
+        self._settings.set_device_status("等待识别首帧…")
         pipeline.frame_processed.connect(self._on_capture_frame)
         pipeline.stage_error.connect(self._on_capture_error)
         pipeline.capture_waiting.connect(lambda message: self._home.set_capture_info(0, 0, message))
@@ -487,9 +506,14 @@ class MainWindow(QWidget):
     def _on_capture_frame(self, update):
         state = "鼠标控制已开启" if self._control.enabled else "鼠标控制已关闭"
         control_status = getattr(update.control_result, "status", "")
+        raw = getattr(update, "raw_vision_result", None)
+        devices = ""
+        if raw is not None and self.sender() is self._capture_pipeline:
+            devices = _device_status(raw.template_bank, self._vision_device)
+            self._settings.set_device_status(devices)
         self._home.set_capture_info(
             update.capture_ms, update.vision_ms,
-            "\n".join(filter(None, (state, getattr(update.analysis_result, "status", ""), control_status))),
+            "\n".join(filter(None, (state, devices, getattr(update.analysis_result, "status", ""), control_status))),
         )
 
     def _apply_control_settings(self, settings):
@@ -541,15 +565,18 @@ class MainWindow(QWidget):
         self._home.set_capture_error(message)
         if self._capture_pipeline is not None and not self._capture_pipeline.isRunning():
             self._capture_pipeline = None
+            self._settings.set_device_status("")
             self._home.set_capture_running(False)
 
     def _on_capture_finished(self):
         if self.sender() is self._capture_pipeline:
             self._capture_pipeline = None
+            self._settings.set_device_status("")
             self._home.set_capture_running(False)
 
     def _apply_preferences(self, run_minimized, hand_only):
-        detection_changed = hand_only != self._hand_only
+        detection_changed = hand_only != self._hand_only or self._vision_device != self._settings.saved_device
+        self._vision_device = self._settings.saved_device
         self._run_minimized = run_minimized
         self._hand_only = hand_only
 

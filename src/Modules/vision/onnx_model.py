@@ -4,21 +4,22 @@ import json
 import logging
 import os
 import ctypes
+import site
+import sys
 from pathlib import Path
 
 LOGGER = logging.getLogger(__name__)
 
 
-class OnnxTileModel:
-    def __init__(self, directory, device="auto"):
+class OnnxSession:
+    """One model, with independent CUDA initialization and CPU recovery."""
+
+    def __init__(self, path, device="auto"):
         import onnxruntime as ort
 
         if device not in ("auto", "cpu", "cuda", "cuda:0"):
             raise ValueError("模型设备必须是 auto、cpu 或 cuda。")
-        directory = Path(directory)
-        self.preprocessing = json.loads((directory/"preprocessor_config.json").read_text(encoding="utf-8"))
-        config = json.loads((directory/"config.json").read_text(encoding="utf-8"))
-        self.labels = {int(key): str(value) for key, value in config["id2label"].items()}
+        self.path = Path(path)
         self._dll_handles = []
         self.fallback_reason = None
         options = ort.SessionOptions()
@@ -30,8 +31,14 @@ class OnnxTileModel:
                 directories = set()
                 for name, value in os.environ.items():
                     if name.upper().startswith(("CUDA_PATH", "CUDNN_PATH")):
-                        for suffix in ("bin", "bin/x64"):
+                        for suffix in ("", "bin", "bin/x64"):
                             directories.add(Path(value)/suffix)
+                if not getattr(sys, "frozen", False):
+                    # Reuse DLLs already installed in this Python environment.
+                    # No torch import or bundled CUDA libraries are needed.
+                    for root in site.getsitepackages():
+                        directories.add(Path(root)/"torch/lib")
+                        directories.add(Path(root)/"nvidia/cudnn/bin")
                 directories.update(Path(value) for value in os.environ.get("PATH", "").split(os.pathsep) if value)
                 for path in directories:
                     if path.is_absolute() and path.is_dir():
@@ -44,20 +51,21 @@ class OnnxTileModel:
                 try:
                     if hasattr(ort, "preload_dlls"):
                         ort.preload_dlls(cuda=True, cudnn=True, msvc=False)
-                    providers.insert(0, "CUDAExecutionProvider")
+                    # Avoid benchmarking convolutions for every new tile batch size.
+                    providers.insert(0, ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC"}))
                 except (OSError, RuntimeError) as error:
                     self.fallback_reason = str(error)
         errors = (RuntimeError, ValueError, ort.capi.onnxruntime_pybind11_state.Fail,
                   ort.capi.onnxruntime_pybind11_state.RuntimeException)
         self._runtime_errors = errors
         try:
-            self.session = ort.InferenceSession(str(directory/"model.onnx"), sess_options=options, providers=providers)
+            self.session = ort.InferenceSession(str(self.path), sess_options=options, providers=providers)
         except errors as error:
             if len(providers) == 1:
                 raise
             self.fallback_reason = str(error)
-            LOGGER.warning("CUDA 初始化失败，单牌分类切换 CPU：%s", error)
-            self.session = ort.InferenceSession(str(directory/"model.onnx"), sess_options=options,
+            LOGGER.warning("CUDA 初始化失败，%s 切换 CPU：%s", self.path.name, error)
+            self.session = ort.InferenceSession(str(self.path), sess_options=options,
                                                 providers=["CPUExecutionProvider"])
         self.device = "cuda" if "CUDAExecutionProvider" in self.session.get_providers() else "cpu"
         if device != "cpu" and self.device == "cpu" and self.fallback_reason is None:
@@ -76,21 +84,35 @@ class OnnxTileModel:
             return False
         return True
 
-    def preprocess(self, images):
-        """Subclasses implement preprocessing to match their training pipeline."""
-        raise NotImplementedError("单牌模型必须实现对应的预处理。")
-
-    def predict(self, images):
-        tensor = self.preprocess(images)
+    def run_tensor(self, tensor):
         try:
             output = self.session.run(None, {self.input_name: tensor})[0]
         except self._runtime_errors as error:
             if self.device == "cpu":
                 raise
-            LOGGER.warning("CUDA 推理失败，单牌分类切换 CPU：%s", error)
+            LOGGER.warning("CUDA 推理失败，%s 切换 CPU：%s", self.path.name, error)
             self.session.set_providers(["CPUExecutionProvider"])
             self.device = "cpu"
             self.fallback_reason = str(error)
             output = self.session.run(None, {self.input_name: tensor})[0]
+        if self.device == "cuda" and "CUDAExecutionProvider" not in self.session.get_providers():
+            self.device = "cpu"
+            self.fallback_reason = "ONNX Runtime switched to CPU"
         return output
+
+
+class OnnxTileModel(OnnxSession):
+    def __init__(self, directory, device="auto"):
+        directory = Path(directory)
+        self.preprocessing = json.loads((directory/"preprocessor_config.json").read_text(encoding="utf-8"))
+        config = json.loads((directory/"config.json").read_text(encoding="utf-8"))
+        self.labels = {int(key): str(value) for key, value in config["id2label"].items()}
+        super().__init__(directory/"model.onnx", device)
+
+    def preprocess(self, images):
+        """Subclasses implement preprocessing to match their training pipeline."""
+        raise NotImplementedError("单牌模型必须实现对应的预处理。")
+
+    def predict(self, images):
+        return self.run_tensor(self.preprocess(images))
 

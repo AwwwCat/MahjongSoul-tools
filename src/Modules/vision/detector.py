@@ -8,7 +8,7 @@ import numpy as np
 
 from ..state import canonical
 from .templates import DEFAULT_SKIN, REQUIRED_LABELS, TILE_SKINS, TEMPLATE_ROOT, TileTemplateBank, face_surface_mask, normalize_face, surface_views
-from .config import CLASSIFIER_BACKENDS, VISION_CONFIG, PROJECT_ROOT
+from .config import CLASSIFIER_BACKENDS, VISION_CONFIG, PROJECT_ROOT, inference_device
 from .locator import RegionLocator
 from .temporal import TileHistory
 from .backs import TileBackReference
@@ -683,8 +683,9 @@ class MahjongVision:
     """Detect tile geometry, then classify cropped faces with the configured backend."""
     supports_state_tracking = True
 
-    def __init__(self, template_dir: str | Path | None = None, *, skin: str = DEFAULT_SKIN):
+    def __init__(self, template_dir: str | Path | None = None, *, skin: str = DEFAULT_SKIN, device=None):
         self._locator = None
+        self.device = inference_device() if device is None else device
         if skin not in TILE_SKINS:
             choices = ", ".join(TILE_SKINS)
             raise VisionError(f"Unknown tile skin {skin!r}. Choose one of: {choices}.")
@@ -713,7 +714,7 @@ class MahjongVision:
             from .classifier import create_tile_classifier
 
             try:
-                self.tile_classifier = create_tile_classifier()
+                self.tile_classifier = create_tile_classifier(self.device)
             except (ImportError, OSError, RuntimeError, ValueError) as error:
                 raise VisionError(
                     "无法加载单牌分类模型。请检查 vision.tile_model 设置，"
@@ -726,7 +727,11 @@ class MahjongVision:
 
     def enable_stream_location(self):
         directory = PROJECT_ROOT / "datasets" / "captures" if VISION_CONFIG.get("collect_regions") is True else None
-        self._locator = RegionLocator(VISION_CONFIG.get("region_locator", "yolo") == "yolo", directory)
+        self._locator = RegionLocator(VISION_CONFIG.get("region_locator", "yolo") == "yolo", directory,
+                                      device=self.device, warmup=True)
+        # Initialize CUDA kernels before taking the first time-sensitive frame.
+        if self.tile_classifier and self.tile_classifier.status.get("device") == "cuda":
+            self.tile_classifier.classify_many([np.zeros((48, 32, 3), np.uint8)], [(0,)])
 
     def set_confirmed_riichi(self, seats):
         if self._locator is not None:
@@ -1077,8 +1082,10 @@ class MahjongVision:
         if self.backend == "hybrid":
             self._review_melds(reference, result_regions, scale, now, statistics, incremental=incremental)
         if model_requests:
+            # Two frames can share a Windows clock tick. Only suppress a
+            # second inference when this frame actually reviewed the tile.
             model_requests = [request for request in model_requests
-                              if request[1].get("label") is None and request[0].model_attempt_at < now]
+                              if request[1].get("label") is None and not request[1].get("meld_classifier_score")]
             model_requests.sort(key=lambda request: request[0].model_attempt_at)
             budget = max(0, VISION_CONFIG["hybrid_max_tiles_per_frame"]-statistics["model_tiles"])
             requests = model_requests[:budget]
@@ -1120,7 +1127,11 @@ class MahjongVision:
         if self._locator:
             for name, region in result_regions.items():
                 if region["kind"] in {"river", "meld"}:
-                    self._locator.check_result(name, region)
+                    self._locator.check_result(
+                        name, region, review_sideways=(
+                            incremental and self.backend == "hybrid" and VISION_CONFIG["hybrid_max_tiles_per_frame"] >= 2
+                        ),
+                    )
                     if self._locator.directory is None:
                         continue
                     cfg = REGIONS[name]
@@ -1135,6 +1146,8 @@ class MahjongVision:
             {
                 **self.template_bank.status,
                 "classifier": self.tile_classifier.status if self.tile_classifier else {"name": "template"},
+                "locator_devices": {kind: model.device for kind, model in self._locator.sessions.items()}
+                                   if self._locator else {},
                 "skin": self.skin,
                 "skin_name": TILE_SKINS[self.skin],
                 "processing": statistics,
@@ -1233,6 +1246,21 @@ class MahjongVision:
         result["complete"] = result["label"] is not None and (not incremental or self._offer_label_frames >= 2)
         return result
 
+    @staticmethod
+    def _meld_views(name, tile, face):
+        if name in {"meld_left", "meld_right"} and tile.get("orientation_detected") and tile.get("sideways"):
+            # Perspective squeezes the glyph between the tile rim and the
+            # adjacent tile. Leave its vertical strokes intact in screen space.
+            width = face.shape[1]
+            trims = sorted({round(width * ratio) for ratio in (.04, .07, .10)})
+            views = [face[:, trim:-trim] for trim in trims if trim and width - 2*trim >= 12]
+            if len(views) >= 2:
+                return views, (0, 180)
+        rotation = REGIONS[name].get("rotation", 0)
+        upright = np.ascontiguousarray(np.rot90(face, rotation//90))
+        sideways = tile.get("sideways") if tile.get("orientation_detected") else upright.shape[1] > 1.2*upright.shape[0]
+        return surface_views(upright), (90, 270) if sideways else (0,)
+
     def _review_melds(self, reference, regions, scale, now, statistics, *, incremental=True):
         """Review failed or contradictory meld labels from observed faces, never rule guesses."""
         from ..state.tiles import parse_melds as _self_melds
@@ -1262,18 +1290,14 @@ class MahjongVision:
                         or now-observation.model_attempt_at < VISION_CONFIG["hybrid_retry_seconds"])):
                     continue
                 requests.append((observation.model_attempt_at, name, tile, observation, bbox))
-        if not requests:
-            return
-        _, name, tile, observation, (x, y, width, height) = min(requests, key=lambda item: item[0])
-        face = reference[y:y+height, x:x+width]
-        rotation = REGIONS[name].get("rotation", 0)
-        upright = np.ascontiguousarray(np.rot90(face, rotation//90))
-        views = surface_views(upright)[:budget]
-        # Seat orientation fixes ordinary tiles. Only a physically sideways tile
-        # needs the two quarter-turn possibilities; don't maximize arbitrary views.
-        sideways = tile.get("sideways") if tile.get("orientation_detected") else upright.shape[1] > 1.2*upright.shape[0]
-        angles = (90, 270) if sideways else (0,)
-        if len(views) < 2:
+        # A tightly cropped face may have no removable edge. It must not
+        # prevent later tiles in this or another group from being reviewed.
+        for _, name, tile, observation, (x, y, width, height) in sorted(requests, key=lambda item: item[0]):
+            views, angles = self._meld_views(name, tile, reference[y:y+height, x:x+width])
+            if len(views) >= 2:
+                views = views[:budget]
+                break
+        else:
             return
         observation.model_attempt_at = now
         predictions = self.tile_classifier.classify_many(views, [angles]*len(views))

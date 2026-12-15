@@ -1,7 +1,7 @@
 {
   "application": {
     "name": "雀魂小工具箱",
-    "version": "0.2.027"
+    "version": "0.2.041"
   },
   "announcement": {
     "read": true
@@ -10,12 +10,15 @@
     "interval_ms": 200
   },
   "vision": {
+    "region_locator": "yolo",
+    "collect_regions": true,
     "classifier_backend": "hybrid",
     "match_score_threshold": 0.55,
     "river_match_score_threshold": 0.7,
     "meld_match_score_threshold": 0.7,
-    "yolo_device": "cpu",
+    "yolo_device": "auto",
     "yolo_confidence_threshold": 0.8,
-    "hybrid_max_tiles_per_frame": 3
+    "hybrid_max_tiles_per_frame": 3,
+    "hybrid_initial_river_limit": 16
   }
 }

@@ -5,7 +5,8 @@ import logging
 import cv2
 import numpy as np
 
-from .config import PROJECT_ROOT
+from .config import PROJECT_ROOT, inference_device
+from .onnx_model import OnnxSession
 
 LOG = logging.getLogger(__name__)
 SIZE = 416
@@ -19,7 +20,7 @@ def detect(session, image, classes):
     canvas = np.full((SIZE, SIZE, 3), 114, np.uint8)
     canvas[top:top+h, left:left+w] = cv2.resize(image, (w, h))
     tensor = np.ascontiguousarray(canvas[:, :, ::-1].transpose(2, 0, 1)[None], dtype=np.float32)
-    raw = session.run(None, {session.get_inputs()[0].name: tensor / 255})[0]
+    raw = session.run_tensor(tensor / 255)
     if raw.ndim != 3 or raw.shape[:2] != (1, 4+classes) or not np.isfinite(raw).all():
         raise ValueError("定位模型输出不匹配")
     scores = raw[0, 4:].max(axis=0)
@@ -66,19 +67,20 @@ def order_river(found, grid):
 
 
 class RegionLocator:
-    def __init__(self, enabled=True, directory=None):
+    def __init__(self, enabled=True, directory=None, *, device=None, warmup=False):
         self.directory = directory
         self.sessions = {}
         self.reset()
         if enabled:
+            if device is None:
+                device = inference_device()
             for kind in ("river", "meld"):
                 try:
-                    import onnxruntime as ort
-                    options = ort.SessionOptions()
-                    options.intra_op_num_threads = 2
                     path = PROJECT_ROOT / "models/yolo" / (kind+".onnx")
-                    self.sessions[kind] = ort.InferenceSession(
-                        str(path), sess_options=options, providers=["CPUExecutionProvider"])
+                    session = OnnxSession(path, device)
+                    if warmup and session.device == "cuda":
+                        session.run_tensor(np.zeros((1, 3, SIZE, SIZE), np.float32))
+                    self.sessions[kind] = session
                 except Exception as error:
                     LOG.warning("%s 定位模型加载失败，改用轮廓定位：%s", kind, error)
 
@@ -96,8 +98,14 @@ class RegionLocator:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         if name in self.cache:
             old, found = self.cache[name]
-            if old.shape == gray.shape and np.count_nonzero(cv2.absdiff(old, gray) > 25) < 60:
-                return found
+            if old.shape == gray.shape:
+                changed = cv2.compare(cv2.absdiff(old, gray), 25, cv2.CMP_GT)
+                if cv2.countNonZero(changed) < 60:
+                    return found
+                # Scattered light effects need not trigger a full location pass.
+                # Always compare to the last inference, not to the preceding frame.
+                if found is not None and cv2.boxFilter(changed, -1, (12, 12)).max() < 32:
+                    return found
         try:
             found = detect(self.sessions[kind], image, 2 if kind == "river" else 3)
         except Exception as error:
@@ -122,13 +130,21 @@ class RegionLocator:
         self.cache[name] = gray, found
         return found
 
-    def check_result(self, name, region):
+    def check_result(self, name, region, *, review_sideways=False):
         # Retry a failed crop with contours until the region changes. Do not
         # penalize tiles that have only been queued for classification.
         if name not in self.cache or not self.cache[name][1]:
             return
         for tile in region["tiles"]:
-            if tile.get("classifier_score") and tile.get("label") is None and not tile.get("is_back"):
+            if tile.get("label") is not None or tile.get("is_back"):
+                continue
+            # Keep the full layout for a multi-view retry of a rejected
+            # lateral call. Contours may merge the adjacent exposed groups.
+            reviewed = tile.get("meld_classifier_score")
+            if (review_sideways and name in {"meld_left", "meld_right"} and region.get("complete")
+                    and tile.get("orientation_detected") and tile.get("sideways") and not reviewed):
+                continue
+            if tile.get("classifier_score") or reviewed:
                 if name.startswith("river_"):
                     self.rejected_rivers[name] = self.cache[name][1]
                 self.cache[name] = self.cache[name][0], None
