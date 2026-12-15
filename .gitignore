@@ -153,6 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
+.venv-package/
 env/
 venv/
 ENV/
@@ -226,10 +227,28 @@ __marimo__/
 .vscode/
 
 # 参考
-simple/
+reference/
 
 # 本地视觉识别记录
-/logs/
+logs/
 
 # 本机偏好设置
-/settings.ini
+settings.ini
+
+# 本地代码、配置和模型备份
+.local-backups/
+
+# 测试
+tests/
+
+# 本地模型权重
+/models/**/*.safetensors
+/models/**/*.bin
+/models/**/*.pt
+/models/**/*.pth
+/models/yolo/river.onnx
+/models/yolo/meld.onnx
+/datasets/captures/
+
+# 代码解释
+interpret/tests/
