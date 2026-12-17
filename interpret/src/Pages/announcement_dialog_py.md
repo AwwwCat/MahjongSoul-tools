@@ -10,7 +10,7 @@
 
 ## 3. Execution and Processing Flow
 
-1. 初始化模态窗口和 Markdown 浏览器。
+1. 初始化模态窗口，欢迎标题使用 widgets.APP_NAME 和传入的版本号，Markdown 浏览器显示公告正文。
 2. 监听滚动条值和范围，判断是否到达底部。
 3. 到达底部后启用阅读确认框，勾选后启用确认按钮。
 4. Escape 和关闭事件被忽略，用户只能通过确认按钮退出。

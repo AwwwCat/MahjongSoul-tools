@@ -51,3 +51,5 @@ v0.2.0 默认 selection_mode=multi_route，可选 focused 仅保留旧策略作�
 ## 6. 约束与边界
 
 GUI 启动采集时，由功能页把 settings.ini 中追求率覆盖到默认快照；保存滑条权重或切换普通/役满功能时会排队新引擎，下一帧生效。手动修改根 JSON 仍需重启软件。命令行直接调用加载器只读 JSON；默认所有标准目标为 100%，不参与的目标应显式设为 0。
+
+load_analysis_config 使用标准库 json 解析 UTF-8 配置，校验根对象与 analysis 分组。文件或分组缺失时返回空字典。役满配置和 analysis.validation 通过同一入口读取分析参数。

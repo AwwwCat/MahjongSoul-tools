@@ -6,9 +6,9 @@ YOLO26n 单牌分类 ONNX 推理，包含 37 种牌和 unknown，不读取整幅
 
 ## 执行顺序
 
-YoloOnnxModel 复用 OnnxTileModel 的模型目录、设备与会话初始化，要求索引连续且标签集合完整，明确要求网络输出已为概率，防止重复 softmax。预处理按训练规则转 RGB，长边缩到 224，以 Pillow bilinear 和 Python round 计算短边，补 RGB114 灰边，float32/255，连续 NCHW。不使用 ViT 的拉伸或均值标准差。
+YoloOnnxModel 复用 OnnxTileModel 的模型目录、设备与会话初始化，要求索引连续且标签集合完整，明确要求网络输出已为概率，防止重复 softmax。预处理按训练规则转 RGB，长边缩到 224，以 Pillow bilinear 和 Python round 计算短边，补 RGB114 灰边，float32/255，连续 NCHW。保留原牌面宽高比。
 
-YoloTileClassifier 校验阈值、批大小、BGR 输入与角度列表，展开各方向的单牌请求，分批执行，验证概率矩阵形状/有限值/归一化。每张牌选择整体最大置信度的方向；候选为 unknown 则返回 label=None/reason=unknown_tile；低于阈值返回 low_yolo_confidence。其余原样返回牌名、概率、差值、方向，与现有管线接口一致。不使用旧模型的西/白强改或透视重试。
+YoloTileClassifier 校验阈值、批大小、BGR 输入与角度列表，展开各方向的单牌请求，分批执行，验证概率矩阵形状/有限值/归一化。每张牌选择整体最大置信度的方向；候选为 unknown 则返回 label=None/reason=unknown_tile；低于阈值返回 low_yolo_confidence。其余原样返回牌名、概率、差值、方向，与现有管线接口一致。
 
 ## 调用与边界
 

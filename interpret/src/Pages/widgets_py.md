@@ -6,7 +6,7 @@
 
 ## 2. Dependencies and Inputs
 
-依赖 PySide6 绘图/控件、OpenCV 用于读取图片资源、路径和配置版本。输入为文本、角色样式、图标名称、颜色、尺寸和资源路径。
+依赖 PySide6 绘图控件、OpenCV 和 Pages.config。加载模块时通过 app_name 和 app_version 读取 APP_NAME 与 VERSION，供各页面和启动入口共用。修改配置后重启生效。其他输入包括文本、角色样式、图标名称、颜色、尺寸和资源路径。
 
 ## 3. Execution and Processing Flow
 

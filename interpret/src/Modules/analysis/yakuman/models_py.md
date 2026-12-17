@@ -8,7 +8,7 @@ v0.2.0：YakumanEstimate 新增 core_draws_needed、core_probability、route_val
 
 ## 2. 依赖与输入
 
-文件只依赖 Python 标准库 `dataclasses`。牌编号使用 34 格式：万、筒、索各 0-8，字牌东、南、西、北、白、发、中依次为 27-33。`MeldGroup` 接收已经固定的三张或四张副露牌，并通过 `opened` 表示是否鸣牌。
+依赖标准库 dataclasses，从 state.tiles 导入并重新导出 MeldGroup。牌编号使用 34 格式：万、筒、索各 0-8，字牌东、南、西、北、白、发、中依次为 27-33。`MeldGroup` 接收已经固定的三张或四张副露牌，并通过 `opened` 表示是否鸣牌。
 
 ## 3. 执行流程
 
@@ -30,3 +30,14 @@ v0.2.0：YakumanEstimate 新增 core_draws_needed、core_probability、route_val
 ## 6. 约束与边界
 
 数据类均为不可变对象，便于在线程或信号中安全传递。概率字段使用 0-1 小数，而需求百分比字段保留 0-100 的配置含义。评分可能超过 1，因为它表示多个目标的累计追求价值，不应直接当作单一牌型的真实完成概率展示。
+
+
+## v0.2.011 职责与接口更新
+
+MeldGroup 已迁至 state.tiles，本文件保留同一类型的导入别名，原调用方类型一致。推荐及概率模型未迁移。
+
+## v0.2.032 追求评分字段
+
+`YakumanEstimate` 末尾新增 `pursuit_score`、`feature_match`、`remaining_health`、`naki_bonus`、`pivot_safety`、`turn_penalty`、`pursuit_mode`、`fused`、`strong_opportunity`，分别表示五维加权后的 0-100 排序分、最大特征满足度、关键牌剩余健康度、副露加速、退路兼容、巡目惩罚、稳健/平衡/狂热分档、是否已熔断以及是否存在高把握机会。字段均有默认值，旧位置参数构造保持可用；`as_dict()` 同步输出。
+
+`DiscardOption` 末尾新增 `pursuit_score`（默认 0），表示该切牌下各同族路线的组合追求评分，已在 `as_dict()` 中输出。`total_score` 与 `score` 仍保留原概率组合语义，供兼容、日志诊断与次级比较使用。

@@ -1,5 +1,9 @@
 # setting_page.py
 
+## v0.2.039 识别设备
+
+基础设置用 LanguageComboBox 显示自动、GPU (CUDA)、CPU。初始化时通过 inference_device 读取设备，_reset 选中自动，_save 与其他选项一起写入 settings.ini 的 vision/device。只有成功保存后更新 saved_device 并发出原有 preferences_saved 信号。set_device_status 显示来自识别帧的实际运行设备。
+
 ## 1. File Responsibility
 
 设置页管理基础、工具、按键、自动化、通知五个分区，持久化到软件根目录 settings.ini。保留主标题，分组小标题加粗加深，删除设置页立绘及其占位。表单使用全部右侧空间，粉色滚动条与功能页一致。

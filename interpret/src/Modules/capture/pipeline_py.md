@@ -1,5 +1,13 @@
 # pipeline.py
 
+## v0.2.040 待切牌时的采样
+
+每轮从配置间隔开始。原始手牌加摸牌数量为 2、5、8、11 或 14 时，把本轮间隔上限改为 80 毫秒。数量仅决定下一次采集时机，不能直接触发切牌。处理已超过间隔时直接拉取最新截图。正常分析引擎同时接收原始观测和状态快照，其他自定义引擎保留单参数调用。暂停、结算和鸣牌照常优先处理。
+
+tracker.update 后把 metadata.riichi 回传给正式视觉实例，用于下一帧筛选立直牌河样本。
+
+启动采集线程时，在创建正式 MahjongVision 后调用 enable_stream_location，沿用现有按阶段过滤和区域选择。仅传给视觉的区域参与定位与样本采集，未进入牌桌的帧不采样。自定义非 MahjongVision 工厂不需要实现此接口。
+
 ## 1. 职责
 
 实现固定节拍的 Qt 后台采集线程，把截图、视觉识别、役满分析和控制适配串成一条流水线。
@@ -35,4 +43,25 @@
 
 ## v0.2.004 读牌日志
 
-默认日志改为 analysis.table_log.TableEventLog，输出 logs/table 下的四家出牌、吃碰杠及读数变化，不再默认创建策略日志。既有 strategy_log 注入参数名保留，仍支持显式对象或 False 关闭，避免破坏调用方；外部显式注入旧策略日志时沿用原接口。记录以视觉变化为证据，不把建议或点击当成出牌成功。
+默认日志为 analysis.table_log.TableEventLog，在 logs/table 下记录人数、立直、出牌、吃碰杠及读数变化。既有 strategy_log 注入参数名保留，仍支持显式对象或 False 关闭。
+
+场景确认后，管线调用 tracker.prepare_frame 更新人数，再按 regions_for_players 选择本帧牌区。三麻向 regions_for_players 传入 tracker.empty_seat，只排除实际空位。场景短时不可见时保留上一快照的立直状态并标记不可操作。三麻或人数待确认时仍可观察和记录，但跳过鸣牌反应、切牌分析与执行。四麻按原流程处理。
+
+
+## v0.2.011 职责与接口更新
+
+正式执行顺序调整为截图 → SceneObserver 场景观测 → TableTracker 牌局状态 → 分析 → 控制。中央观测及结算识别与鼠标开关无关；未知、设置或暂停场景保留旧 table_state，但 ready=False，不执行分析。PipelineUpdate 新增 table_state 和 raw_vision_result，原 vision_result 在牌桌上为确认后的兼容快照。中途接入两帧建立整桌基准，正式采集增加 dora。已确认小局结算仅一次清状态；request_calibration 通过线程事件发起显式校准，不直接跨线程改数据。旧测试替身未声明 supports_state_tracking 时沿用兼容流程。
+
+明确结算时同时重置TableTracker与视觉时序缓存（reset_tracking），释放上一小局的冻结历史和来牌跟踪；已加载模型继续复用。
+
+request_calibration可传非空区域列表：在线程锁保护下合并重复局部请求，全桌请求优先；由工作线程消费后调用状态校准、清理视觉时序缓存与分析确认，避免GUI线程直接更改牌局内存。
+
+## 采集与状态同步
+
+_bind_analysis 同时用于初始化和帧间切换，同步仅手牌模式和鸣牌评估回调。追踪模式在进入帧循环前确定区域，默认使用 TRACKED_REGIONS，自定义列表补齐宝牌并去重。
+
+识别前先调用 TableTracker.prepare_frame，再把仍可使用的历史传给视觉。分辨率变化清理视觉时序与分析确认进度。明确结算或确认换局时，_reset_round_consumers 还会重置上局分析目标和控制器的来牌、切牌记录，保留鼠标许可。
+
+## v0.2.021 友人场自动开局
+
+每帧读取控制器 friendly_start_active，仅为 True 时给 SceneObserver.observe 传入友人场快速识别标志。未提供该属性的控制器默认关闭。管线不自行选择按钮，也不更改牌桌采集频率。

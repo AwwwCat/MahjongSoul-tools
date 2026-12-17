@@ -6,10 +6,10 @@
 
 ## 执行顺序与重要接口
 
-1. 读取 vision.tile_model，缺省为 yolo；其他模型名明确报错，旧 sight 权重不再加载。
-2. 延迟导入 YoloTileClassifier，传入 models/yolo、yolo_device（默认 cpu）、yolo_confidence_threshold（默认 0.8）及 yolo_batch_size（默认 16）。
+1. 读取 vision.tile_model，缺省为 yolo；其他模型名明确报错。
+2. 延迟导入 YoloTileClassifier，传入 models/yolo、调用方提供的设备偏好、yolo_confidence_threshold（默认 0.8）及 yolo_batch_size（默认 16）。未传设备时通过 inference_device 与界面和定位模型共用偏好。
 3. 返回分类器，模型文件缺失、设备错误及参数错误由构造方报告，上层检测器包装为 VisionError。
 
 ## 调用关系与边界
 
-MahjongVision 在 hybrid/model 后端调用；smoke_test、dataset_crops 的可选教师建议与 yolo_toolbox 也复用入口。template 后端不创建模型。工厂不联网、不写配置、不训练或自动导出模型；修改磁盘配置需重启应用。
+MahjongVision 在 hybrid、model 和 yolo 模式下调用；smoke_test、dataset_crops 的可选教师建议与 yolo_toolbox 也复用入口。template 后端不创建模型。工厂不联网、不写配置、不训练或自动导出模型；修改磁盘配置需重启应用。

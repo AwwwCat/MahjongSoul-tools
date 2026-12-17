@@ -4,7 +4,7 @@ v0.2.0 路径适配：复用 runtime_paths 的项目根，源码模式读取项�
 
 ## 职责与输入
 
-定义不可变 `ControlSettings`，读取/保存根目录 settings.ini 中 control 分组。依赖 dataclasses、math、Path、QSettings，无独立配置迁移。
+定义不可变 `ControlSettings`，读取/保存根目录 settings.ini 中 control 分组。依赖 dataclasses、math、QSettings 和 runtime_paths，无独立配置迁移。
 
 ## 执行流程
 

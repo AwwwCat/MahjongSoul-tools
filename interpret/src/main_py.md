@@ -12,7 +12,7 @@ v0.2.0 启动时识别 --smoke-test 输出JSON，转入离线运行包检查，�
 
 ## 3. Execution and Processing Flow
 
-1. `main()` 创建 `QApplication`，先调用 `apply_tooltip_theme()` 设置全局浅色工具提示，再创建 `MainWindow` 并显示窗口。
+1. `main()` 创建 `QApplication`，用 widgets.APP_NAME 设置 Qt 应用显示名，调用 `apply_tooltip_theme()` 设置全局浅色工具提示，再创建 `MainWindow` 并显示窗口。
 2. 通过 `QTimer.singleShot(0)` 在事件循环启动后读取公告状态。
 3. 未读过公告时读取 Markdown、打开模态公告窗口；用户确认后写入已读状态。
 4. 配置或公告读取失败时显示错误并关闭窗口。

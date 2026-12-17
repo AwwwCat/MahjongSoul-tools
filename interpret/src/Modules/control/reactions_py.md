@@ -1,4 +1,6 @@
-# reactions.py
+# reactions.py（已移除，以下为历史说明）
+
+现行入口见 `../vision/calls_py.md`、`../state/offers_py.md` 和 `../analysis/actions_py.md`。
 
 ## 职责与输入
 
@@ -28,3 +30,8 @@ ControlAdapter.process_reactions 默认校验完整十三张待摸牌局面；ha
 CallPrompt 末尾新增可选 riichi 坐标，保持原五参数位置兼容。CallMatcher 增读 call_riichi.png，来自用户原图按1366×768参考尺寸裁取的真实“立直”文字。只有立直与跳过同时匹配时才把这个新增组合当作提示，单独立直或单独跳过仍不触发。
 
 choose_call 仍先选和/自摸；若仅有立直提示，则返回跳过坐标，继续现有追求路线，不自动开启立直。控制器仍要求鼠标和功能启用、连续两帧、目标一致、新鲜截图和原去重/重试限制。
+
+
+## v0.2.011 职责与接口更新
+
+本文件成为兼容导出：CallMatcher/CallPrompt 来自 vision.calls，RiverOfferTracker 来自 state.offers，choose_call 来自 analysis.actions。原文件所述行为由对应归属实现，不再混在控制模块。

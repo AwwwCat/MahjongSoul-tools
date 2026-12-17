@@ -10,7 +10,7 @@
 
 ## 3. Execution and Processing Flow
 
-1. `configured_window_title()` 读取配置，失败时使用默认标题。
+1. `configured_window_title()` 调用 Pages.config.window_title 读取 settings.ini 的 window/title，缺失时兼容旧版 JSON，读取失败时使用“雀魂麻將”。save_window_title 仅写入同一 INI 键，独立于软件显示名。
 2. `_user32()` 加载并声明窗口 API。
 3. `visible_windows()` 通过 `EnumWindows` 回调收集有标题的可见窗口。
 4. `is_window_open()` 验证句柄、可见性和标题一致。
